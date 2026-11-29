@@ -90,8 +90,17 @@ class AdtoAppInstallResponse {
   /// the SDK sends with `AdtoCollection.appleSearchAdsToken`): null until a
   /// token was ever sent, then the status of the exchange with Apple and,
   /// once answered, the campaign record. Provenance only — it never changes
-  /// [matched], which is about AdTo links.
+  /// [matched], which is about AdTo links; [network] says whether Apple Ads
+  /// has the install.
   final AdtoAppleSearchAds? appleSearchAds;
+
+  /// Which ad network has the install. Null while no network was asked about
+  /// it; today the only one is Apple Ads, asked when the SDK sends the
+  /// AdServices token. A network has the install only when no AdTo link is
+  /// credited ([matched] is false) and it is not an app update; then
+  /// [AdtoAdNetwork.touch] names the ad. [matched] and [type] keep their
+  /// meanings: an install Apple Ads has reads `matched: false`, `organic`.
+  final AdtoAdNetwork? network;
 
   const AdtoAppInstallResponse({
     required this.matched,
@@ -116,6 +125,7 @@ class AdtoAppInstallResponse {
     this.claim,
     this.claimReason,
     this.appleSearchAds,
+    this.network,
   });
 
   /// Create from JSON response
@@ -174,6 +184,10 @@ class AdtoAppInstallResponse {
                 json['apple_search_ads'] as Map<String, dynamic>,
               )
               : null,
+      network:
+          json['network'] is Map<String, dynamic>
+              ? AdtoAdNetwork.fromJson(json['network'] as Map<String, dynamic>)
+              : null,
     );
   }
 
@@ -202,6 +216,7 @@ class AdtoAppInstallResponse {
       if (claim != null) 'claim': claim,
       if (claimReason != null) 'claim_reason': claimReason,
       if (appleSearchAds != null) 'apple_search_ads': appleSearchAds!.toJson(),
+      if (network != null) 'network': network!.toJson(),
     };
   }
 
@@ -306,6 +321,128 @@ class AdtoAppleSearchAds {
     if (countryOrRegion != null) 'country_or_region': countryOrRegion,
     if (supplyPlacement != null) 'supply_placement': supplyPlacement,
   };
+}
+
+/// Which ad network has an install, in one shape for every network.
+///
+/// [status] is `pending` until every network asked has answered, then
+/// `resolved`. [touch] is the ad the network says led to the install when
+/// that network has it; null when an AdTo link has the install, or nobody
+/// does. A credited link keeps the install whatever a network answers
+/// later, and a later claim that credits a link takes it from the network.
+class AdtoAdNetwork {
+  const AdtoAdNetwork({required this.status, this.touch});
+
+  /// `pending` or `resolved`, kept as sent: a value a later server adds
+  /// still parses.
+  final String status;
+
+  /// The ad behind the install when a network has it, else null.
+  final AdtoAdNetworkTouch? touch;
+
+  bool get isPending => status == 'pending';
+
+  factory AdtoAdNetwork.fromJson(Map<String, dynamic> json) {
+    final touch = json['touch'];
+    return AdtoAdNetwork(
+      status: json['status'] as String? ?? 'pending',
+      touch:
+          touch is Map<String, dynamic>
+              ? AdtoAdNetworkTouch.fromJson(touch)
+              : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'status': status, 'touch': touch?.toJson()};
+
+  @override
+  String toString() => 'AdtoAdNetwork${toJson()}';
+}
+
+/// The ad an ad network says led to an install.
+///
+/// The ids are strings in every network's shape (Apple's numbers as text)
+/// and match the network's own reports. The ad group is an ad set on other
+/// networks, and the ad a creative.
+class AdtoAdNetworkTouch {
+  const AdtoAdNetworkTouch({
+    required this.network,
+    required this.kind,
+    this.touchedAt,
+    this.campaignId,
+    this.campaignName,
+    this.adGroupId,
+    this.adGroupName,
+    this.adId,
+    this.claimId,
+  });
+
+  /// The network: `apple_ads`. Kept as sent, so a network a later server
+  /// adds still parses.
+  final String network;
+
+  /// `click` (the user tapped the ad) or `view` (the user saw it), kept as
+  /// sent too.
+  final String kind;
+
+  /// When the user tapped or saw the ad, as the network reports it; null
+  /// when it gives no time. Apple sends one only when the user allowed
+  /// tracking.
+  final DateTime? touchedAt;
+
+  final String? campaignId;
+
+  /// Null until a network reports names; Apple sends none.
+  final String? campaignName;
+
+  final String? adGroupId;
+
+  /// Null until a network reports names; Apple sends none.
+  final String? adGroupName;
+
+  final String? adId;
+
+  /// The network's own id for its claim, when it has one (none from Apple).
+  final String? claimId;
+
+  bool get isClick => kind == 'click';
+  bool get isView => kind == 'view';
+
+  factory AdtoAdNetworkTouch.fromJson(Map<String, dynamic> json) {
+    // The ids are strings on the wire; a number is read as its text.
+    String? s(Object? v) =>
+        v is String && v.isNotEmpty ? v : (v is num ? v.toString() : null);
+    return AdtoAdNetworkTouch(
+      network: s(json['network']) ?? '',
+      kind: s(json['kind']) ?? '',
+      touchedAt:
+          json['touched_at'] is String
+              ? DateTime.tryParse(json['touched_at'] as String)
+              : null,
+      campaignId: s(json['campaign_id']),
+      campaignName: s(json['campaign_name']),
+      adGroupId: s(json['ad_group_id']),
+      adGroupName: s(json['ad_group_name']),
+      adId: s(json['ad_id']),
+      claimId: s(json['claim_id']),
+    );
+  }
+
+  /// Every field, null ones included, as the server sends them.
+  Map<String, dynamic> toJson() => {
+    'network': network,
+    'kind': kind,
+    'touched_at': touchedAt?.toUtc().toIso8601String(),
+    'campaign_id': campaignId,
+    'campaign_name': campaignName,
+    'ad_group_id': adGroupId,
+    'ad_group_name': adGroupName,
+    'ad_id': adId,
+    'claim_id': claimId,
+  };
+
+  @override
+  String toString() => 'AdtoAdNetworkTouch${toJson()}';
 }
 
 class AdtoDeferredRoute {

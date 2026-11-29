@@ -5,6 +5,22 @@ All notable changes to flutter_adto are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **`AdtoAppInstallResponse.network`: the ad network that has the install.** The verdict
+  (`onAppInstalled`, `currentAppInstall`, `getAttributionData()` and claim responses) now says
+  which ad network has an install, in one shape for every network (adto #206). It is `null` while
+  no network was asked about the install; today the only one is Apple Ads, asked when the SDK
+  sends the AdServices token. Then `status` is `pending` until Apple answers and `resolved` after,
+  and `touch` (`AdtoAdNetworkTouch`) names the ad when the network has the install: `network`
+  (`apple_ads`), `kind` (`click` or `view`), `touchedAt`, and the campaign, ad group and ad as
+  string ids. A network has the install only when no AdTo link is credited and it is not an app
+  update, so `matched` and `type` keep their meanings: an install Apple Ads has reads `matched:
+  false`, `organic`. `status`, `network` and `kind` are kept as sent, so a network or a kind a
+  later server adds parses on this version. The wire fixtures are synced from the server.
+
 ## [1.2.0] - 2026-11-25
 
 ### Added

@@ -1,0 +1,44 @@
+{
+  "$source": "GET /api/v1/attribution?device_id=: an install Apple Ads has, with no AdTo link credited",
+  "matched": false,
+  "type": "organic",
+  "match_source": null,
+  "referrer_source": null,
+  "match_confidence": null,
+  "fraud_flags": [],
+  "is_reinstall": false,
+  "install_state": null,
+  "routing": null,
+  "apple_search_ads": {
+    "status": "resolved",
+    "attribution": true,
+    "resolved_at": "2026-10-12T09:00:05.000Z",
+    "org_id": 40669820,
+    "campaign_id": 542370539,
+    "ad_group_id": 542317095,
+    "keyword_id": 87675432,
+    "ad_id": 542317136,
+    "conversion_type": "Download",
+    "claim_type": "Click",
+    "click_date": "2026-10-08T17:17Z",
+    "impression_date": null,
+    "country_or_region": "US",
+    "supply_placement": "APPSTORE_SEARCH_RESULTS"
+  },
+  "network": {
+    "status": "resolved",
+    "touch": {
+      "network": "apple_ads",
+      "kind": "click",
+      "touched_at": "2026-10-08T17:17:00.000Z",
+      "campaign_id": "542370539",
+      "campaign_name": null,
+      "ad_group_id": "542317095",
+      "ad_group_name": null,
+      "ad_id": "542317136",
+      "claim_id": null
+    }
+  },
+  "last_open": null,
+  "install_id": "00000003-0000-4000-8000-000000000000"
+}
