@@ -32,6 +32,7 @@ import 'services/screen_params.dart';
 import 'services/sdk_signature.dart';
 import 'services/sdk_config_store.dart';
 import 'services/sdk_state_store.dart';
+import 'services/transport_error.dart';
 import 'version.dart';
 
 /// Implementation of Flutter AdTo plugin
@@ -708,10 +709,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
         'DELETE' => _httpClient.delete(uri, headers: headers),
         _ => throw ArgumentError(method),
       }.timeout(timeout);
-    } on TimeoutException {
-      throw AdtoError.networkError('$failure: request timed out');
+    } on TimeoutException catch (e) {
+      throw AdtoError.networkError('$failure: request timed out', cause: e);
     } catch (e) {
-      throw AdtoError.networkError('Network error: $e');
+      throw AdtoError.networkError(
+        'Network error: ${transportErrorText(e, uri)}',
+        cause: e,
+      );
     }
     if (response.statusCode == expect || response.statusCode == orStatus) {
       return response.body.isEmpty ? null : jsonDecode(response.body);

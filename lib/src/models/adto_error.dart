@@ -25,6 +25,14 @@ class AdtoError implements Exception {
   /// problem: it finds the request in the server's logs.
   final String? requestId;
 
+  /// For a network error, the exception the request failed with: a
+  /// `SocketException` when the phone has no connection (package:http's
+  /// `ClientException` is one then), a `TimeoutException` when the server
+  /// did not answer in time. Null for API, configuration and link errors.
+  /// Its own text can carry the request URL, query included; [message]
+  /// leaves the URL out, so report that.
+  final Object? cause;
+
   const AdtoError({
     required this.message,
     this.statusCode,
@@ -32,6 +40,7 @@ class AdtoError implements Exception {
     this.details,
     this.code,
     this.requestId,
+    this.cause,
   });
 
   /// Create an API error from HTTP response
@@ -83,9 +92,14 @@ class AdtoError implements Exception {
     );
   }
 
-  /// Create a network error
-  factory AdtoError.networkError(String message) {
-    return AdtoError(message: message, type: AdtoErrorType.network);
+  /// Create a network error, with the exception the request failed with
+  /// as its [cause].
+  factory AdtoError.networkError(String message, {Object? cause}) {
+    return AdtoError(
+      message: message,
+      type: AdtoErrorType.network,
+      cause: cause,
+    );
   }
 
   /// Create a configuration error

@@ -5,6 +5,25 @@ All notable changes to flutter_adto are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A network error's message no longer carries the request URL.** package:http ends the text
+  of a failed connection with the URL, so a `getAttributionData()` that failed offline gave a
+  message with `?device_id=…` in it, and an app that reports its errors sent the device id on to
+  its crash reporter. The message keeps the reason, such as
+  `SocketException: Failed host lookup: 'api.adto.app'`, and leaves the URL out.
+
+### Added
+
+- **`AdtoError.cause`: the exception a network error failed with.** A `SocketException` when the
+  phone has no connection, a `TimeoutException` when the server did not answer in time, so an app
+  can tell a phone that is offline from a fault worth reporting. Its own text can still carry the
+  URL; report `message`. The API reference now says that `getAttributionData()` throws such an
+  error when the request fails before the server answers: the verdict is unknown then, not
+  organic, so ask again later.
+
 ## [1.2.0] - 2026-11-25
 
 ### Added

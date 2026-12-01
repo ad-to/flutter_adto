@@ -54,4 +54,34 @@ void main() {
       expect(e.code, isNull);
     });
   });
+
+  group('AdtoError.networkError', () {
+    test(
+      'keeps the exception it failed with as its cause, out of its text',
+      () {
+        final cause = Exception(
+          'no answer from https://api.adto.app/api/v1/attribution?device_id=d1',
+        );
+        final e = AdtoError.networkError(
+          'Network error: offline',
+          cause: cause,
+        );
+        expect(e.type, AdtoErrorType.network);
+        expect(e.cause, same(cause));
+        expect(e.toString(), 'AdtoError: Network error: offline');
+      },
+    );
+
+    test('has no cause unless one is given; API errors have none', () {
+      expect(AdtoError.networkError('Network error: offline').cause, isNull);
+      expect(
+        AdtoError.fromResponse(
+          statusCode: 500,
+          body: '',
+          fallbackMessage: 'Failed (HTTP 500)',
+        ).cause,
+        isNull,
+      );
+    });
+  });
 }
