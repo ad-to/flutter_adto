@@ -6,7 +6,7 @@
 
 # flutter_adto
 
-*Deep links, deferred deep links and install attribution for Flutter apps on AdTo*
+*Deep links and install attribution for Flutter apps, with AdTo*
 
 [![Pub Version](https://img.shields.io/pub/v/flutter_adto?label=flutter_adto)](https://pub.dev/packages/flutter_adto)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
@@ -15,60 +15,41 @@
 ![Android 7+](https://img.shields.io/badge/Android-7%2B%20%28API%2024%29-3DDC84?style=flat-square&logo=android&logoColor=white)
 [![Documentation](https://img.shields.io/badge/Docs-docs.adto.app-141414?style=flat-square)](https://docs.adto.app/sdk/installation/)
 
-[Installation](#installation) • [Setup](#setup) • [Handle links](#handle-links) • [Install attribution](#install-attribution) • [Events](#events) • [Links](#create-links-from-the-app) • [Privacy](#what-the-sdk-collects) • [Testing](#testing-install-attribution)
+[Install](#install) • [Setup](#setup) • [Open links](#open-links) • [Install attribution](#install-attribution) • [Events](#events) • [Create links](#create-links) • [Privacy](#privacy) • [Testing](#testing)
 
 </div>
 
-The Flutter SDK for [AdTo](https://adto.app): links that open your app when it is
-installed and the store when it is not, deferred deep links that survive the install, install
-attribution you can audit, and post-install events. It talks to AdTo's API at `api.adto.app`.
+With [AdTo](https://adto.app) you make links to your app. This package lets your Flutter app:
 
-For AI coding agents the package ships [`llms.txt`](llms.txt): every public type and member,
-the link URLs the SDK recognizes and the init snippets in one file, available offline in the
-pub cache. It is generated from [`doc/api-reference.md`](doc/api-reference.md).
+- **Open links.** A link opens your app when it is installed, and the store when it is not.
+- **Remember the link after the install.** A new user lands on the page they tapped, even after
+  going through the store.
+- **Know where installs come from.** See which link brought each new user.
+- **Track events.** Sign-ups, purchases and anything else, per link.
 
-## Installation
+## Install
 
 ```yaml
 dependencies:
   flutter_adto: ^1.0.0
 ```
 
-Requirements: Flutter 3.29 or newer (Dart 3.7), iOS 15+, Android 7+ (API 24). Dependency
-ranges are kept wide (`app_links` 6–7, `connectivity_plus` 6–7, `device_info_plus` 11.2–13,
-`package_info_plus` 8.3–10, `http` 1.x, `rxdart` 0.27–0.28) so the package drops into apps
-that already pin these. On iOS the plugin is a Swift package: hosts on Swift Package Manager
-need no extra step, and hosts that disabled SwiftPM get the same code through CocoaPods.
-
-## Moving from flutter_adto
-
-flutter_adto is the SDK of the AdTo service (adto.app); flutter_adto is the SDK of AdTo, a
-separate service with its own accounts, keys and names. Moving an app means an AdTo account and a
-fresh start: nothing the SDK kept on the device carries over, so the app's current users arrive
-on AdTo as new installs.
-
-1. In `pubspec.yaml`, replace `flutter_adto` with `flutter_adto` (and `flutter_adto_adid` with
-   `flutter_adto_adid`), and import `package:flutter_adto/flutter_adto.dart`.
-2. Rename the types: `FlutterAdto` becomes `FlutterAdto`, and every other `Adto` prefix
-   becomes `Adto` (`AdtoConfig`, `AdtoLink`, `AdtoError`, `AdtoPasteButton`,
-   `AdtoNavigatorObserver`…).
-3. Use the SDK key (`adto_pub_…`) of the app's AdTo account, and drop any `baseUrl` and
-   `linkRootDomain`: the SDK defaults to `https://api.adto.app` and links on `{username}.adto.app`.
-4. Change the associated domains and intent filters to the AdTo link host, and the app's routing
-   to the AdTo link parameters (`adto_deeplink` and the rest).
-5. On iOS, run `flutter pub get`, then `pod install` if the app uses CocoaPods.
+You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
 
 ## Setup
 
-### 1. Get an SDK key
+### 1. Get your SDK key
 
-Sign up at [dashboard.adto.app](https://dashboard.adto.app/login) and pick a username: it is your link
-subdomain, `<username>.adto.app`. Dashboard → Settings shows your **SDK key** (`adto_pub_…`).
-The account key (`adto_…`) is for servers and scripts and never goes in an app.
+Sign up at [dashboard.adto.app](https://dashboard.adto.app/login) and pick a username. Your
+links will live on `<username>.adto.app`. Your **SDK key** (`adto_pub_…`) is in Dashboard →
+Settings.
 
-### 2. Register the link host
+Only the SDK key goes in the app. The account key (`adto_…`) is for servers and must stay
+secret.
 
-**Android**, in `android/app/src/main/AndroidManifest.xml`:
+### 2. Let your app open your links
+
+**Android:** add this to `android/app/src/main/AndroidManifest.xml`:
 
 ```xml
 <intent-filter android:autoVerify="true">
@@ -79,8 +60,8 @@ The account key (`adto_…`) is for servers and scripts and never goes in an app
 </intent-filter>
 ```
 
-**iOS**, in `ios/Runner/Runner.entitlements` (create it if missing, and enable the Associated
-Domains capability for the app in your Apple Developer account):
+**iOS:** turn on the Associated Domains capability in your Apple Developer account, then add
+this to `ios/Runner/Runner.entitlements` (create the file if it is missing):
 
 ```xml
 <key>com.apple.developer.associated-domains</key>
@@ -89,11 +70,10 @@ Domains capability for the app in your Apple Developer account):
 </array>
 ```
 
-The dashboard's Apps page shows these entries filled in for your app, and its setup checklist
-confirms the association files are served. Custom link domains and the test environment host
-go in the same places; see [Platform setup](https://docs.adto.app/sdk/platform-setup/).
+Tip: the dashboard's Apps page shows these lines already filled in for your app. Using your own
+domain? See [Platform setup](https://docs.adto.app/sdk/platform-setup/).
 
-### 3. Initialize
+### 3. Start the SDK
 
 ```dart
 import 'package:flutter_adto/flutter_adto.dart';
@@ -106,15 +86,11 @@ await adto.initialize(AdtoConfig(
 ));
 ```
 
-That is all AdTo needs: the SDK defaults to the API at `https://api.adto.app` and links on
-`{username}.adto.app`.
+That's it. All other options are in the [API reference](doc/api-reference.md#adtoconfig).
 
-Every `AdtoConfig` option (consent, the collection switches, the Meta referrer, Apple Search
-Ads, the test environment) is in the [API reference](doc/api-reference.md#adtoconfig).
+## Open links
 
-## Handle links
-
-Subscribe before `initialize()` finishes: the link that opened the app arrives during it.
+Listen **before** `initialize()` finishes, so you don't miss the link that opened the app.
 
 ```dart
 adto.onLinkClick.listen((linkClick) {
@@ -127,34 +103,39 @@ adto.onLinkClick.listen((linkClick) {
 final initialLink = await adto.getInitialLink();
 ```
 
-The launch link is consumed once per process, however many times `getInitialLink()` and
-`onLinkClick` deliver it, and an Android launch from the recents screen is ignored. OAuth and
-social-login callback URLs are never logged or emitted. `handleUrl(url)` routes an AdTo link
-tapped inside the app. Details: [Initialize and handle links](https://docs.adto.app/sdk/initialize-and-handle-links/).
+The link that launched the app is delivered once. The same URL arriving again within 10
+seconds is treated as a repeat and skipped, but a later tap on the same link is delivered
+again. If the user taps an AdTo link inside your app, pass it to `adto.handleUrl(url)`. More: [Handle links](https://docs.adto.app/sdk/initialize-and-handle-links/).
 
 ## Install attribution
 
-The SDK registers the install on the first launch and tells you where it came from:
+On the first launch, the SDK registers the install and tells you which link it came from:
 
 ```dart
 adto.onAppInstalled.listen((install) {
   if (install.matched) {
-    // A user who tapped an AdTo link before installing.
-    print('Install attributed to ${install.username}/${install.slug}');
+    print('Credited to the link ${install.username}/${install.slug}');
+  } else if (install.routing != null) {
+    print('Not credited, but probably came from a link: ${install.routing!.deepLink}');
   } else {
-    // Organic: no prior link click.
+    print('No link found');
   }
 });
 
-final verdict = await adto.getAttributionData(); // the cached verdict, on any later launch
+// On any later launch:
+final verdict = await adto.getAttributionData();
 ```
 
-**Routing vs credit.** `matched` is attribution *credit*, granted only at `matchConfidence`
-`guaranteed` (install referrer, Meta, pasteboard) or `high`. A probabilistic candidate the
-server is less sure about still comes back as `routing` (`AdtoDeferredRoute`: `slug`,
-`deepLink`, `clickParams`, `confidence`) at `medium` confidence with `matched: false`: use it to
-route a new user to the content they tapped, because routing is cheap to get wrong and credit
-is not. A tie between candidates is `low` and yields neither.
+**Routing vs credit.** Use the verdict for two different things. *Routing* opens the page the
+user tapped. *Credit* counts the install for a link in your reports. Being wrong about routing
+costs little, so routing is given more often than credit:
+
+- **Credit:** read `matched`. It can be `true` only at `matchConfidence` `guaranteed` or
+  `high`, and the app's fraud rules can still withhold it (`fraudFlags` lists the rules the
+  install tripped).
+- **Routing:** read `install.routing?.deepLink ?? install.deepLink`. At `medium` confidence
+  there is a route but no credit (`matched: false`).
+- At `low` confidence there is neither.
 
 ```dart
 adto.onAppInstalled.listen((install) {
@@ -164,120 +145,116 @@ adto.onAppInstalled.listen((install) {
 });
 ```
 
-`onAppInstalled` can emit more than once: when a deterministic signal arrives after the first
-registration (a Play referrer that was not ready in time, a link pasted through
-`AdtoPasteButton`) the SDK sends a late claim and re-emits the upgraded verdict
-(`claim == 'upgraded'`). `currentAppInstall` always holds the latest one. An existing user who
-only updated to an SDK build (`installState == 'update'`) is never fingerprint-matched, and a
-retried first launch can never register a second install.
+Good to know:
 
-When the first launch has no connection, the registration is tried again in the same session:
-after a wait (30 seconds, then longer), when the app comes back to the foreground, and as soon as
-a queued event goes through. Later launches keep trying until the install is 14 days old, so
-`onAppInstalled` can also emit for the first time well after `initialize`.
+- `onAppInstalled` can fire **more than once**. If better evidence arrives later, you get an
+  upgraded verdict. `adto.currentAppInstall` always holds the latest.
+- **No internet on the first launch?** The SDK tries again: after 30 seconds, when the app
+  comes back to the foreground, and on later launches for up to 14 days.
+- Users who already had the app and just updated it are never matched to a link by a guess.
 
-### Deterministic signals
+### How AdTo knows
 
-- **Android install referrers.** AdTo puts the click id in the store's install referrer
-  (`referrer=adto_click=<id>&adto_l=<username>/<slug>`); the SDK's native reader (modelled on
-  the Adjust and Branch readers) reads it back from Google Play and, with
-  `AdtoCollection.oemReferrers` (on by default), from Huawei AppGallery and vivo. The
-  Samsung Galaxy Store and Xiaomi GetApps readers activate when the host app adds their
-  referrer libraries. The read waits at most `installReferrerTimeout` (5 s) and a late answer
-  becomes a claim. No setup is required.
-- **iOS pasteboard.** On the first launch the SDK checks the pasteboard silently
-  (`UIPasteboard.hasURLs`) and reads it only when it holds a URL; only an AdTo link that names
-  a click is sent, anything else is left alone. The dashboard's *iOS tap-to-store* page is the
-  web side that copies the link before opening the App Store. On iOS 16+ the read shows the
-  system "Allow paste" alert; `willShowPasteboardPrompt()` tells you beforehand, and
-  `AdtoPasteButton` (Apple's `UIPasteControl`) lets a user paste an invite link without it.
-- **Meta's on-device referrer** (`fbAppId`) and **Apple Search Ads**
-  (`AdtoCollection.appleSearchAdsToken`, resolved server-side) are opt-in.
+When it can, AdTo uses exact signals instead of a guess:
 
-The whole ladder, with what each signal needs from the app, is under
-[Deterministic attribution](https://docs.adto.app/sdk/deterministic-attribution/).
+- **Android:** Google Play passes the tapped link to the app (the *install referrer*). Huawei
+  AppGallery and vivo work too. Nothing to set up.
+- **iOS:** the AdTo web page copies the link, and the app reads it on the first launch. On
+  iOS 16+ the user sees an "Allow Paste" alert. `adto.willShowPasteboardPrompt()` tells you
+  beforehand, and `AdtoPasteButton` lets the user paste without the alert.
+- **Optional:** Meta install referrer (`fbAppId`) and Apple Search Ads.
+
+Full details: [Deterministic attribution](https://docs.adto.app/sdk/deterministic-attribution/).
 
 ## Events
 
-Events queue durably on the device and go out in batches. The server stamps each with the
-install's matched link and the link that last re-opened the app, so the dashboard shows leads
-and revenue per link.
+Events are saved on the phone and sent in batches. The dashboard shows them per link.
 
 ```dart
-// The first identify of a new user on a fresh install is their signup lead.
-// Unchanged repeat calls are skipped, so calling it on every launch is safe.
+// Call when you know who the user is. Safe to call on every launch.
 await adto.identify(customerId: user.id, email: user.email);
 
+// A purchase. The same transactionId is counted only once.
 await adto.trackConversion(
   revenue: 9.99,
   currency: 'USD',
-  transactionId: purchase.transactionId, // counted once, even if reported again
+  transactionId: purchase.transactionId,
   store: AdtoStore.appStore,
 );
+
 await adto.trackEvent('level_up', data: {'level': 3});
-await adto.trackScreenView('product', params: {'id': 42});   // outside every event total
-// or every page route at once:
+await adto.trackScreenView('product', params: {'id': 42});
+// Or track every screen at once:
 // MaterialApp(navigatorObservers: [AdtoNavigatorObserver()])
 
-await adto.flush();   // force-send (otherwise 20 events / 30 s)
-await adto.logout();  // flush + forget the customer id
+await adto.flush();   // send now
+await adto.logout();  // send now, then forget the user
 ```
 
-**Consent first.** Initialize with `AdtoConfig(enabled: false)` and nothing is sent, and the
-pasteboard is never read, until `setEnabled(true)`; then the install, the held events and the
-launch link's report go out. The choice is persisted and wins over `enabled` on later launches.
-`setEnabled(false)` stops all collection at any time.
+### Ask for consent first
 
-More in [Events](https://docs.adto.app/sdk/events/) and [Revenue](https://docs.adto.app/sdk/revenue/).
-
-## Create links from the app
+To send nothing until the user agrees, start with `enabled: false`:
 
 ```dart
-// Only slug is required; a null target inherits the app's fallback URL.
+await adto.initialize(AdtoConfig(apiKey: 'adto_pub_your_sdk_key', enabled: false));
+
+// Later, when the user agrees:
+await adto.setEnabled(true);
+```
+
+While collection is off, the SDK sends nothing on its own: events wait on the phone, and
+the install is registered once the user agrees. Calls your app makes itself, such as
+`createLink()`, still go out.
+
+`enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved
+on the phone and wins over `enabled` on every later launch. `setEnabled(false)` turns
+collection off again. More: [Events](https://docs.adto.app/sdk/events/) and
+[Revenue](https://docs.adto.app/sdk/revenue/).
+
+## Create links
+
+Your app can make AdTo links too, for example a share button:
+
+```dart
 final link = await adto.createLink(
-  slug: 'my-link',
+  slug: 'my-link',                  // the only required field
   target: 'https://example.com',
   iosDeepLinkPath: 'products/42',
   androidDeepLinkPath: 'products/42',
   campaign: 'spring',
 );
 
-await adto.updateLink('my-link', campaign: 'summer', ogTitle: ''); // null keeps, '' clears
-
+// A link that expires after one hour:
 final temp = await adto.createTempLink(target: 'https://example.com', ttlSeconds: 3600);
 
-// One referral link per customer, created on first use; needs no links:write key.
+// One invite link per user:
 final invite = await adto.createReferralLink(customerId: user.id);
 ```
 
-`getLinks`, `getLink`, `deleteLink`, `resolveLink` and the temporary-link equivalents complete
-the set; creating and changing links needs an SDK key with `links:write`. See
-[Create links from the app](https://docs.adto.app/sdk/create-links-from-the-app/).
+Creating or changing links needs an SDK key with the `links:write` permission (referral links
+don't). More: [Create links from the app](https://docs.adto.app/sdk/create-links-from-the-app/).
 
-## What the SDK collects
+## Privacy
 
-Everything respects `setEnabled(false)` and the `AdtoConfig.collect` switches, and is
-declared in the bundled iOS privacy manifest.
+The SDK sends:
 
-- **Device tier** (on by default): a vendor-scoped device id (`ANDROID_ID`, or the IDFV kept
-  in the Keychain so it survives a reinstall; `persistDeviceId: false` sends the plain IDFV),
-  model, OS, screen metrics, connectivity and carrier, and the display and accessibility
-  settings (text size and Increase Contrast on iOS, dark mode and reduce motion on both).
-- **Store install referrers** on Android and a **copied AdTo link** on iOS, as above.
-- **What the app passes** to `identify` and the event calls.
+- **Basic device info:** an app-specific device id (not the advertising id), the model, the
+  OS, the screen size, the network type and display settings such as text size and dark mode.
+- **The tapped link:** from the store on Android, or the copied link on iOS.
+- **What you send:** the data you pass to `identify` and the track calls.
 
-The core package never reads an advertising id: no Play services dependency, no `AD_ID`
-permission, no AdSupport or App Tracking Transparency. Apps that want one add
-[`flutter_adto_adid`](packages/flutter_adto_adid), which handles the ATT prompt and passes
-the id through `advertisingIdProvider`. The store disclosure for each switch is in the
-[API reference](doc/api-reference.md#adtoconfig) and under
+It **never** reads the advertising id (IDFA or GAID), so you don't need the App Tracking
+Transparency prompt. If you want the advertising id, add
+[`flutter_adto_adid`](packages/flutter_adto_adid).
+
+You can turn each part off with `AdtoConfig.collect`, and `setEnabled(false)` stops
+everything. What to declare in the App Store and Play Store forms:
 [Device data and privacy](https://docs.adto.app/sdk/device-data-and-privacy/).
 
-## Testing install attribution
+## Testing
 
-Keep test traffic out of your live numbers with a test environment (dashboard Settings → Test
-environment): a second account, `t-<username>`, with the same apps. Put its SDK key in debug
-builds and add `t-<username>.adto.app` to their associated domains:
+Keep test installs out of your real numbers. In Dashboard → Settings → Test environment, create
+a test account (`t-<username>`). Use its key in debug builds:
 
 ```dart
 await adto.initialize(AdtoConfig(
@@ -285,40 +262,40 @@ await adto.initialize(AdtoConfig(
 ));
 ```
 
-The key alone decides which account gets the data. `AdtoConfig(environment:)` is an optional
-check, not a switch, and changes nothing at runtime: when the app calls `diagnostics()`, it warns
-if the key belongs to the other environment. Without it, `diagnostics()` still warns about a test
-key in a release build.
+In debug builds, also add `t-<username>.adto.app` to the associated domains and intent filter.
 
-To simulate a first install, delete the app (iOS) or run `adb shell pm clear <package>`
-(Android), tap an AdTo link, install and open the app: `onAppInstalled` fires with
-`matched: true`. `diagnostics()` compares the build with the dashboard's record of the app
-(bundle id or package, URL scheme, App Links verification per host, live or test key) and
-reports every mismatch. See [Testing](https://docs.adto.app/sdk/testing/).
+To test a fresh install:
 
-## Reference
+1. Delete the app (iOS), or run `adb shell pm clear <package>` (Android).
+2. Tap one of your AdTo links.
+3. Install and open the app. `onAppInstalled` fires.
 
-- [`doc/api-reference.md`](doc/api-reference.md): every public type and member, with the
-  store disclosures.
-- [`llms.txt`](llms.txt): the same for AI coding agents.
-- [docs.adto.app/sdk](https://docs.adto.app/sdk/installation/): setup, attribution,
-  events, privacy and troubleshooting.
+You get `matched: true` only when an exact signal reaches the app. On Android, that is the
+app installed from Google Play through the link (an app that was not installed through the
+link has no matching store referrer). On iOS, it is the link copied by the AdTo page, with
+"Allow Paste" tapped. Without one, you may get a route at `medium` confidence with
+`matched: false`.
+
+Something not working? `await adto.diagnostics()` checks your setup against the dashboard and
+lists what is wrong. More: [Testing](https://docs.adto.app/sdk/testing/).
+
+## More
+
+- [Documentation](https://docs.adto.app/sdk/installation/): setup, attribution, events, privacy
+  and troubleshooting.
+- [`doc/api-reference.md`](doc/api-reference.md): every class and method.
+- [`llms.txt`](llms.txt): the same reference in one file, for AI coding tools.
 - [`example/`](example): a Flutter app with every flow. Copy `env/dev.json.example` to
   `env/dev.json`, then `flutter run --dart-define-from-file=env/dev.json`.
-- Related: the [server](https://github.com/ad-to/adto) and the
-  [React Native SDK](https://github.com/ad-to/react-native-adto), which shares this SDK's
-  native reads and golden fixtures.
+- [React Native SDK](https://github.com/ad-to/react-native-adto) and the
+  [AdTo server](https://github.com/ad-to/adto).
 
 ## Development
 
 ```bash
 dart format --output=none --set-exit-if-changed lib test tool example/lib
 flutter analyze
-flutter test                  # mocks the platform channel
-cd example && flutter build apk --debug && flutter build ios --simulator --debug   # compiles the Kotlin and Swift
+flutter test
 ```
 
-The Android plugin builds on AGP 8 and AGP 9 alike, applying the Kotlin Gradle plugin itself
-only when neither the host nor Flutter's tooling already did. A public API change updates
-`doc/api-reference.md`, then `dart run tool/gen_llms.dart` regenerates `llms.txt`. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the native builds and the rest of the checks.
