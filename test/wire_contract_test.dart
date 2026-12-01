@@ -17,6 +17,7 @@ void main() {
     'install-verdict-matched',
     'install-verdict-organic',
     'attribution',
+    'attribution-network',
     'link',
     'link-page',
     'temp-link',
@@ -53,6 +54,7 @@ void main() {
     expect(r.routing?.slug, 'promo');
     expect(r.routing?.confidence, 'guaranteed');
     expect(r.isReinstall, isFalse);
+    expect(r.network, isNull);
   });
 
   test('an install through a referral link names the referrer', () {
@@ -74,6 +76,7 @@ void main() {
     expect(r.routing, isNull);
     expect(r.slug, isNull);
     expect(r.installId, isNotEmpty);
+    expect(r.network, isNull);
   });
 
   test('the attribution pull carries last_open', () {
@@ -82,6 +85,32 @@ void main() {
     final r = AdtoAppInstallResponse.fromJson(json);
     expect(r.matched, isTrue);
     expect(r.lastOpen, isNull);
+    expect(r.network, isNull);
+  });
+
+  test('an install Apple Ads has: no link credited, the ad in network', () {
+    final json = fixture('attribution-network');
+    final r = AdtoAppInstallResponse.fromJson(json);
+    expect(r.matched, isFalse);
+    expect(r.type, 'organic');
+    expect(r.appleSearchAds?.isAttributed, isTrue);
+    expect(r.network?.status, 'resolved');
+    expect(r.network?.isPending, isFalse);
+    final touch = r.network!.touch!;
+    expect(touch.network, 'apple_ads');
+    expect(touch.kind, 'click');
+    expect(touch.isClick, isTrue);
+    expect(touch.touchedAt, DateTime.utc(2026, 10, 8, 17, 17));
+    expect(touch.campaignId, '542370539');
+    expect(touch.adGroupId, '542317095');
+    expect(touch.adId, '542317136');
+    expect(touch.campaignName, isNull);
+    expect(touch.adGroupName, isNull);
+    expect(touch.adName, isNull);
+    expect(touch.publisher, isNull);
+    expect(touch.placement, isNull);
+    expect(touch.claimId, isNull);
+    expect(r.toJson()['network'], json['network'], reason: 'no field lost');
   });
 
   test('a permanent link', () {

@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`AdtoAppInstallResponse.network`** says which ad network has the install: Apple Ads (from
+  the AdServices token) or Meta (from the Play install referrer, once the app's key is saved on
+  AdTo). `touch` (`AdtoAdNetworkTouch`) names the campaign, ad group and ad with their ids, the
+  names when the network sends them (`adName` too), and where Meta's ad ran (`publisher` such as
+  `instagram` or `facebook`, `placement` such as `instagram_reels`). A network has the install
+  only when no AdTo link is credited, so `matched` and `type` keep their meanings. `null` while
+  no network was asked.
 - **`AdtoError.cause`** holds the original error behind a network failure, for example a
   `SocketException` when the phone is offline or a `TimeoutException` when the server is slow.
   Use it to tell "no internet" apart from a real bug. Report `message`, not `cause`: the
