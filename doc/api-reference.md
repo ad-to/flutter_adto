@@ -388,7 +388,7 @@ At `initialize` the SDK reads the app's settings from the server (`GET /api/v1/s
 
 | Field | Type | Meaning |
 |---|---|---|
-| `message` | `String` | The server's `error.message` for API errors, else the SDK's description. A network error's message leaves out the request URL |
+| `message` | `String` | The server's `error.message` for API errors, else the SDK's description. A network error's message leaves out the request URL and the ids the request sent, also after a redirect |
 | `statusCode` | `int?` | HTTP status for API errors |
 | `code` | `String?` | The server's `error.code` for API errors, such as `conflict`, `invalid_request`, `rate_limited` or `invalid_signature` ([Errors](https://docs.adto.app/api/overview/#errors)); null otherwise |
 | `requestId` | `String?` | The server's `error.request_id`, else the `x-request-id` header; quote it when reporting a problem |

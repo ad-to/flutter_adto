@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a failed connection with the URL, so a `getAttributionData()` that failed offline gave a
   message with `?device_id=…` in it, and an app that reports its errors sent the device id on to
   its crash reporter. The message keeps the reason, such as
-  `SocketException: Failed host lookup: 'api.adto.app'`, and leaves the URL out.
+  `SocketException: Failed host lookup: 'api.adto.app'`, and leaves the URL out. It also leaves
+  out the ids the request sent when a redirect kept its query: a malformed `Location` or a
+  redirect to another scheme made dart:io quote that URL in its error.
 
 ### Added
 
