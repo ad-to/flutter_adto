@@ -47,7 +47,7 @@ Everything below is exported by `package:flutter_adto/flutter_adto.dart`. Nullab
 |---|---|---|
 | `onAppInstalled` | `Stream<AdtoAppInstallResponse> get onAppInstalled` | Replays the latest verdict to late subscribers. Emits the first-launch verdict and every claim that upgraded it. |
 | `currentAppInstall` | `AdtoAppInstallResponse? get currentAppInstall` | The latest emitted verdict, or `null`. |
-| `getAttributionData` | `Future<AdtoAppInstallResponse?> getAttributionData()` | The cached verdict, else `GET /api/v1/attribution?device_id=` (device tier on) or `?install_id=`. Organic installs come back with `matched: false`; `null` when the server knows no install for this device, or when neither id is available. |
+| `getAttributionData` | `Future<AdtoAppInstallResponse?> getAttributionData()` | The cached verdict, else `GET /api/v1/attribution?device_id=` (device tier on) or `?install_id=`. Organic installs come back with `matched: false`; `null` when the server knows no install for this device, or when neither id is available. Throws an `AdtoError` of type `network` when the request fails before the server answers (no connection, a failed DNS lookup, the 30-second timeout): the verdict is unknown then, not organic, so ask again later. |
 | `willShowPasteboardPrompt` | `Future<bool> willShowPasteboardPrompt({Set<AdtoCollection>? collect})` | Whether this launch's pasteboard read would show the iOS 16 alert. Callable before `initialize`; `collect` stands in for the config's until then. Always `false` on Android. |
 
 ### Events
@@ -388,14 +388,15 @@ At `initialize` the SDK reads the app's settings from the server (`GET /api/v1/s
 
 | Field | Type | Meaning |
 |---|---|---|
-| `message` | `String` | The server's `error.message` for API errors, else the SDK's description |
+| `message` | `String` | The server's `error.message` for API errors, else the SDK's description. A network error's message leaves out the request URL and the ids the request sent, also after a redirect |
 | `statusCode` | `int?` | HTTP status for API errors |
 | `code` | `String?` | The server's `error.code` for API errors, such as `conflict`, `invalid_request`, `rate_limited` or `invalid_signature` ([Errors](https://docs.adto.app/api/overview/#errors)); null otherwise |
 | `requestId` | `String?` | The server's `error.request_id`, else the `x-request-id` header; quote it when reporting a problem |
 | `type` | `AdtoErrorType` | |
 | `details` | `Map<String, dynamic>?` | Every field of the server's `error` object (for example `slug` on a 409); `retry_after_ms` is added when the response carried `Retry-After` |
+| `cause` | `Object?` | For a `network` error, the exception the request failed with: a `SocketException` when the phone has no connection, a `TimeoutException` after the 30-second timeout; null otherwise. Its own text can carry the request URL, query and device id included, so report `message` |
 
-Factories: `AdtoError.apiError({required String message, required int statusCode, Map<String, dynamic>? details, String? code, String? requestId})`, `AdtoError.fromResponse({required int statusCode, required String body, required String fallbackMessage, String? headerRequestId, Map<String, dynamic> extraDetails})` (parses the server's error envelope), `AdtoError.networkError(String message)`, `AdtoError.configError(String message)`, `AdtoError.linkError(String message)`. `toString()` renders `AdtoError: <message> (Status: <status>, <code>) [request <requestId>] Details: <details>`.
+Factories: `AdtoError.apiError({required String message, required int statusCode, Map<String, dynamic>? details, String? code, String? requestId})`, `AdtoError.fromResponse({required int statusCode, required String body, required String fallbackMessage, String? headerRequestId, Map<String, dynamic> extraDetails})` (parses the server's error envelope), `AdtoError.networkError(String message, {Object? cause})`, `AdtoError.configError(String message)`, `AdtoError.linkError(String message)`. `toString()` renders `AdtoError: <message> (Status: <status>, <code>) [request <requestId>] Details: <details>`.
 
 ### AdtoErrorType
 
