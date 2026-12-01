@@ -361,9 +361,10 @@ class AdtoAdNetwork {
 
 /// The ad an ad network says led to an install.
 ///
-/// The ids are strings in every network's shape (Apple's numbers as text)
-/// and match the network's own reports. The ad group is an ad set on other
-/// networks, and the ad a creative.
+/// The ids are strings in every network's shape (Apple's numbers as text,
+/// Meta's 18-digit ids exactly) and match the network's own reports. On
+/// Meta the campaign is the Ads Manager campaign, the ad group the ad set
+/// and the ad the ad.
 class AdtoAdNetworkTouch {
   const AdtoAdNetworkTouch({
     required this.network,
@@ -374,10 +375,11 @@ class AdtoAdNetworkTouch {
     this.adGroupId,
     this.adGroupName,
     this.adId,
+    this.adName,
     this.claimId,
   });
 
-  /// The network: `apple_ads`. Kept as sent, so a network a later server
+  /// The network: `apple_ads` or `meta`. Kept as sent, so a network a later server
   /// adds still parses.
   final String network;
 
@@ -392,17 +394,20 @@ class AdtoAdNetworkTouch {
 
   final String? campaignId;
 
-  /// Null until a network reports names; Apple sends none.
+  /// Null until a network reports names; Meta does, Apple sends none.
   final String? campaignName;
 
   final String? adGroupId;
 
-  /// Null until a network reports names; Apple sends none.
+  /// Null until a network reports names; Meta does, Apple sends none.
   final String? adGroupName;
 
   final String? adId;
 
-  /// The network's own id for its claim, when it has one (none from Apple).
+  /// The ad's name, when the network reports one; Meta does, Apple sends none.
+  final String? adName;
+
+  /// The network's own id for its claim, when it has one (none from Apple or Meta).
   final String? claimId;
 
   bool get isClick => kind == 'click';
@@ -424,6 +429,7 @@ class AdtoAdNetworkTouch {
       adGroupId: s(json['ad_group_id']),
       adGroupName: s(json['ad_group_name']),
       adId: s(json['ad_id']),
+      adName: s(json['ad_name']),
       claimId: s(json['claim_id']),
     );
   }
@@ -438,6 +444,7 @@ class AdtoAdNetworkTouch {
     'ad_group_id': adGroupId,
     'ad_group_name': adGroupName,
     'ad_id': adId,
+    'ad_name': adName,
     'claim_id': claimId,
   };
 

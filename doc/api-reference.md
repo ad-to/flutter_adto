@@ -353,12 +353,12 @@ Which ad network has the install, in one shape for every network. A network has 
 
 | Field | Type | Meaning |
 |---|---|---|
-| `network` | `String` | `'apple_ads'` |
+| `network` | `String` | `'apple_ads'` or `'meta'` |
 | `kind` | `String` | `'click'` (the user tapped the ad) or `'view'` (the user saw it) |
-| `touchedAt` | `DateTime?` | When, as the network reports it; Apple sends a time only when the user allowed tracking |
-| `campaignId`, `adGroupId`, `adId` | `String?` | The network's ids as text (Apple's numbers). An ad group is an ad set on other networks, an ad a creative |
-| `campaignName`, `adGroupName` | `String?` | `null` until a network reports names; Apple sends none |
-| `claimId` | `String?` | The network's own id for its claim; none from Apple |
+| `touchedAt` | `DateTime?` | When, as the network reports it; Apple sends a time only when the user allowed tracking, Meta always |
+| `campaignId`, `adGroupId`, `adId` | `String?` | The network's ids as text (Apple's numbers, Meta's 18-digit ids exactly). On Meta the campaign is the Ads Manager campaign, the ad group the ad set, the ad the ad |
+| `campaignName`, `adGroupName`, `adName` | `String?` | The names, when the network reports them: Meta does, Apple sends none (`null`) |
+| `claimId` | `String?` | The network's own id for its claim; none from Apple or Meta |
 | `isClick`, `isView` | `bool get` | `kind == 'click'`, `kind == 'view'` |
 
 `status`, `network` and `kind` are kept as sent: a later server adds networks and kinds, and this version parses them.
