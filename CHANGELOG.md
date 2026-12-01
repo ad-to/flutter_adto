@@ -22,8 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`AdtoAppInstallResponse.network`: the ad network that has the install.** The verdict
   (`onAppInstalled`, `currentAppInstall`, `getAttributionData()` and claim responses) now says
   which ad network has an install, in one shape for every network (adto #206). It is `null` while
-  no network was asked about the install; today the only one is Apple Ads, asked when the SDK
-  sends the AdServices token. Then `status` is `pending` until Apple answers and `resolved` after,
+  no network was asked about the install: Apple Ads is asked when the SDK sends the AdServices
+  token, and Meta's ad is read from the Play install referrer when the app's key opens it. Then
+  `status` is `pending` until every network answers and `resolved` after,
   and `touch` (`AdtoAdNetworkTouch`) names the ad when the network has the install: `network`
   (`apple_ads` or `meta`, adto #216), `kind` (`click` or `view`), `touchedAt`, the campaign, ad
   group and ad as string ids with their names (`adName` too) when the network reports them, and
