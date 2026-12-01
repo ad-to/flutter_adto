@@ -155,12 +155,16 @@ The verdict on `onAppInstalled`, `currentAppInstall`, `getAttributionData()` and
 
 ## Routing an install
 
-**Routing vs credit.** `matched` is attribution *credit*, granted only at `matchConfidence`
-`guaranteed` (install referrer, Meta, pasteboard) or `high`. A probabilistic candidate the
-server is less sure about still comes back as `routing` (`AdtoDeferredRoute`: `slug`,
-`deepLink`, `clickParams`, `confidence`) at `medium` confidence with `matched: false`: use it to
-route a new user to the content they tapped, because routing is cheap to get wrong and credit
-is not. A tie between candidates is `low` and yields neither.
+**Routing vs credit.** Use the verdict for two different things. *Routing* opens the page the
+user tapped. *Credit* counts the install for a link in your reports. Being wrong about routing
+costs little, so routing is given more often than credit:
+
+- **Credit:** read `matched`. It can be `true` only at `matchConfidence` `guaranteed` or
+  `high`, and the app's fraud rules can still withhold it (`fraudFlags` lists the rules the
+  install tripped).
+- **Routing:** read `install.routing?.deepLink ?? install.deepLink`. At `medium` confidence
+  there is a route but no credit (`matched: false`).
+- At `low` confidence there is neither.
 
 ```dart
 adto.onAppInstalled.listen((install) {
