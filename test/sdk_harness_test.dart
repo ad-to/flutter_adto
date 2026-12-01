@@ -9,6 +9,7 @@ import 'package:flutter_adto/src/adto_impl.dart';
 import 'package:flutter_adto/src/services/device_identity_service.dart';
 import 'package:flutter_adto/src/services/device_settings_service.dart';
 import 'package:flutter_adto/src/services/event_queue_service.dart';
+import 'package:flutter_adto/src/services/install_failure.dart';
 import 'package:flutter_adto/src/services/install_state_store.dart';
 import 'package:flutter_adto/src/services/sdk_config_store.dart';
 import 'package:flutter_adto/src/services/sdk_state_store.dart';
@@ -1385,4 +1386,77 @@ void main() {
       },
     );
   });
+
+  group('a request without a connection', () {
+    test(
+      'getAttributionData fails with a network error whose text leaves out the request URL and the device id in it',
+      () async {
+        h.deviceId = 'a1b2c3d4e5f60718';
+        await FlutterAdto().initialize(config);
+        await h.settle();
+
+        // A later launch holds no verdict, so the read asks the server.
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        Object? offline;
+        h.answer = (r) async {
+          if (r.url.path != '/api/v1/attribution') return null;
+          throw offline = _SocketClientException(
+            const SocketException(
+              "Failed host lookup: 'api.adto.app'",
+              osError: OSError('No address associated with hostname', 7),
+            ),
+            r.url,
+          );
+        };
+
+        final error = await FlutterAdto().getAttributionData().then<Object?>(
+          (_) => null,
+          onError: (Object e) => e,
+        );
+
+        final read = h.requests.singleWhere(
+          (r) => r.url.path == '/api/v1/attribution',
+        );
+        expect(read.url.queryParameters['device_id'], 'a1b2c3d4e5f60718');
+        expect(error, isA<AdtoError>());
+        final adtoError = error as AdtoError;
+        expect(adtoError.type, AdtoErrorType.network);
+        for (final text in [adtoError.message, adtoError.toString()]) {
+          expect(text, isNot(contains('a1b2c3d4e5f60718')));
+          expect(text, isNot(contains('device_id')));
+          expect(text, contains("Failed host lookup: 'api.adto.app'"));
+        }
+        // The install retry still reads the reason from the text.
+        expect(installFailureReason(adtoError), 'dns');
+        // The app can still tell "no connection" by the exception itself.
+        expect(adtoError.cause, same(offline));
+        expect(adtoError.cause, isA<SocketException>());
+      },
+    );
+  });
+}
+
+/// What package:http's IOClient throws when the phone has no connection: a
+/// ClientException that is also the SocketException, whose text ends with
+/// the request URL.
+class _SocketClientException extends http.ClientException
+    implements SocketException {
+  _SocketClientException(this.socketError, Uri url)
+    : super(socketError.message, url);
+
+  final SocketException socketError;
+
+  @override
+  InternetAddress? get address => socketError.address;
+
+  @override
+  OSError? get osError => socketError.osError;
+
+  @override
+  int? get port => socketError.port;
+
+  @override
+  String toString() => 'ClientException with $socketError, uri=$uri';
 }

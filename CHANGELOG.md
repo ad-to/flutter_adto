@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- **A network error's message no longer carries the request URL.** package:http ends the text
+  of a failed connection with the URL, so a `getAttributionData()` that failed offline gave a
+  message with `?device_id=…` in it, and an app that reports its errors sent the device id on to
+  its crash reporter. The message keeps the reason, such as
+  `SocketException: Failed host lookup: 'api.adto.app'`, and leaves the URL out. It also leaves
+  out the ids the request sent when a redirect kept its query: a malformed `Location` or a
+  redirect to another scheme made dart:io quote that URL in its error.
+
 ### Added
 
 - **`AdtoAppInstallResponse.network`: the ad network that has the install.** The verdict
@@ -15,11 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no network was asked about the install; today the only one is Apple Ads, asked when the SDK
   sends the AdServices token. Then `status` is `pending` until Apple answers and `resolved` after,
   and `touch` (`AdtoAdNetworkTouch`) names the ad when the network has the install: `network`
-  (`apple_ads`), `kind` (`click` or `view`), `touchedAt`, and the campaign, ad group and ad as
-  string ids. A network has the install only when no AdTo link is credited and it is not an app
+  (`apple_ads` or `meta`, adto #216), `kind` (`click` or `view`), `touchedAt`, the campaign, ad
+  group and ad as string ids with their names (`adName` too) when the network reports them, and
+  where Meta's ad ran (`publisher`: `instagram`, `facebook`…; `placement`: `instagram_reels`…). A network has the install only when no AdTo link is credited and it is not an app
   update, so `matched` and `type` keep their meanings: an install Apple Ads has reads `matched:
   false`, `organic`. `status`, `network` and `kind` are kept as sent, so a network or a kind a
   later server adds parses on this version. The wire fixtures are synced from the server.
+
+- **`AdtoError.cause`: the exception a network error failed with.** A `SocketException` when the
+  phone has no connection, a `TimeoutException` when the server did not answer in time, so an app
+  can tell a phone that is offline from a fault worth reporting. Its own text can still carry the
+  URL; report `message`. The API reference now says that `getAttributionData()` throws such an
+  error when the request fails before the server answers: the verdict is unknown then, not
+  organic, so ask again later.
 
 ## [1.2.0] - 2026-11-25
 
