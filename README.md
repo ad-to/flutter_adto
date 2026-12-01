@@ -103,8 +103,9 @@ adto.onLinkClick.listen((linkClick) {
 final initialLink = await adto.getInitialLink();
 ```
 
-Each link is delivered once. If the user taps an AdTo link inside your app, pass it to
-`adto.handleUrl(url)`. More: [Handle links](https://docs.adto.app/sdk/initialize-and-handle-links/).
+The link that launched the app is delivered once. The same URL arriving again within 10
+seconds is treated as a repeat and skipped, but a later tap on the same link is delivered
+again. If the user taps an AdTo link inside your app, pass it to `adto.handleUrl(url)`. More: [Handle links](https://docs.adto.app/sdk/initialize-and-handle-links/).
 
 ## Install attribution
 
@@ -113,9 +114,11 @@ On the first launch, the SDK registers the install and tells you which link it c
 ```dart
 adto.onAppInstalled.listen((install) {
   if (install.matched) {
-    print('Came from the link ${install.username}/${install.slug}');
+    print('Credited to the link ${install.username}/${install.slug}');
+  } else if (install.routing != null) {
+    print('Not credited, but probably came from a link: ${install.routing!.deepLink}');
   } else {
-    print('Organic install: no link was tapped');
+    print('No link found');
   }
 });
 
@@ -125,12 +128,14 @@ final verdict = await adto.getAttributionData();
 
 **Routing vs credit.** Use the verdict for two different things. *Routing* opens the page the
 user tapped. *Credit* counts the install for a link in your reports. Being wrong about routing
-costs little, so routing is given more often than credit. The verdict's `matchConfidence`
-decides:
+costs little, so routing is given more often than credit:
 
-- `guaranteed` or `high` confidence: routing and credit (`matched: true`).
-- `medium` confidence: routing only. `install.routing` holds the route, and `matched` is `false`.
-- `low` confidence: neither.
+- **Credit:** read `matched`. It can be `true` only at `matchConfidence` `guaranteed` or
+  `high`, and the app's fraud rules can still withhold it (`fraudFlags` lists the rules the
+  install tripped).
+- **Routing:** read `install.routing?.deepLink ?? install.deepLink`. At `medium` confidence
+  there is a route but no credit (`matched: false`).
+- At `low` confidence there is neither.
 
 ```dart
 adto.onAppInstalled.listen((install) {
@@ -197,8 +202,13 @@ await adto.initialize(AdtoConfig(apiKey: 'adto_pub_your_sdk_key', enabled: false
 await adto.setEnabled(true);
 ```
 
-Nothing is sent until then. The choice is saved on the phone. `setEnabled(false)` stops
-everything again. More: [Events](https://docs.adto.app/sdk/events/) and
+While collection is off, the SDK sends nothing on its own: events wait on the phone, and
+the install is registered once the user agrees. Calls your app makes itself, such as
+`createLink()`, still go out.
+
+`enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved
+on the phone and wins over `enabled` on every later launch. `setEnabled(false)` turns
+collection off again. More: [Events](https://docs.adto.app/sdk/events/) and
 [Revenue](https://docs.adto.app/sdk/revenue/).
 
 ## Create links
@@ -258,7 +268,13 @@ To test a fresh install:
 
 1. Delete the app (iOS), or run `adb shell pm clear <package>` (Android).
 2. Tap one of your AdTo links.
-3. Install and open the app. `onAppInstalled` fires with `matched: true`.
+3. Install and open the app. `onAppInstalled` fires.
+
+You get `matched: true` only when an exact signal reaches the app. On Android, that is the
+app installed from Google Play through the link (an app that was not installed through the
+link has no matching store referrer). On iOS, it is the link copied by the AdTo page, with
+"Allow Paste" tapped. Without one, you may get a route at `medium` confidence with
+`matched: false`.
 
 Something not working? `await adto.diagnostics()` checks your setup against the dashboard and
 lists what is wrong. More: [Testing](https://docs.adto.app/sdk/testing/).
