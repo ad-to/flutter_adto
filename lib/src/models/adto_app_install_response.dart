@@ -376,6 +376,8 @@ class AdtoAdNetworkTouch {
     this.adGroupName,
     this.adId,
     this.adName,
+    this.publisher,
+    this.placement,
     this.claimId,
   });
 
@@ -407,6 +409,14 @@ class AdtoAdNetworkTouch {
   /// The ad's name, when the network reports one; Meta does, Apple sends none.
   final String? adName;
 
+  /// Where the ad ran, when the network says: Meta's app (`instagram`,
+  /// `facebook`, `messenger`, `whatsapp`, `audience_network`); null from Apple.
+  final String? publisher;
+
+  /// The place in it, when the network says (Meta's `instagram_reels`,
+  /// `instagram_stories`, `status`…).
+  final String? placement;
+
   /// The network's own id for its claim, when it has one (none from Apple or Meta).
   final String? claimId;
 
@@ -430,6 +440,8 @@ class AdtoAdNetworkTouch {
       adGroupName: s(json['ad_group_name']),
       adId: s(json['ad_id']),
       adName: s(json['ad_name']),
+      publisher: s(json['publisher']),
+      placement: s(json['placement']),
       claimId: s(json['claim_id']),
     );
   }
@@ -445,6 +457,8 @@ class AdtoAdNetworkTouch {
     'ad_group_name': adGroupName,
     'ad_id': adId,
     'ad_name': adName,
+    'publisher': publisher,
+    'placement': placement,
     'claim_id': claimId,
   };
 

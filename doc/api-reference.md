@@ -358,6 +358,7 @@ Which ad network has the install, in one shape for every network. A network has 
 | `touchedAt` | `DateTime?` | When, as the network reports it; Apple sends a time only when the user allowed tracking, Meta always |
 | `campaignId`, `adGroupId`, `adId` | `String?` | The network's ids as text (Apple's numbers, Meta's 18-digit ids exactly). On Meta the campaign is the Ads Manager campaign, the ad group the ad set, the ad the ad |
 | `campaignName`, `adGroupName`, `adName` | `String?` | The names, when the network reports them: Meta does, Apple sends none (`null`) |
+| `publisher`, `placement` | `String?` | Where the ad ran and the place in it, when the network says: Meta's app (`'instagram'`, `'facebook'`, `'messenger'`, `'whatsapp'`, `'audience_network'`) and placement (`'instagram_reels'`, `'instagram_stories'`, `'status'`…); `null` from Apple |
 | `claimId` | `String?` | The network's own id for its claim; none from Apple or Meta |
 | `isClick`, `isView` | `bool get` | `kind == 'click'`, `kind == 'view'` |
 

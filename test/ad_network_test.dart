@@ -64,6 +64,8 @@ void main() {
         'ad_group_name': 'Lookalike',
         'ad_id': 'cr_9',
         'ad_name': 'Creator video 3',
+        'publisher': 'instagram',
+        'placement': 'instagram_reels',
         'claim_id': 'clm_1',
       },
     });
@@ -83,6 +85,8 @@ void main() {
     expect(touch.campaignName, 'Autumn');
     expect(touch.adGroupName, 'Lookalike');
     expect(touch.adName, 'Creator video 3');
+    expect(touch.publisher, 'instagram');
+    expect(touch.placement, 'instagram_reels');
     expect(touch.claimId, 'clm_1');
   });
 }

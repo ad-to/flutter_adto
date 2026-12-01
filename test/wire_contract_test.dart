@@ -107,6 +107,8 @@ void main() {
     expect(touch.campaignName, isNull);
     expect(touch.adGroupName, isNull);
     expect(touch.adName, isNull);
+    expect(touch.publisher, isNull);
+    expect(touch.placement, isNull);
     expect(touch.claimId, isNull);
     expect(r.toJson()['network'], json['network'], reason: 'no field lost');
   });
