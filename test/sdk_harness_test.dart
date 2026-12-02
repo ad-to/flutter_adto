@@ -1615,6 +1615,76 @@ void main() {
     });
 
     test(
+      'a link open refused for the clock is not sent again once collection is off',
+      () async {
+        final refusal = Completer<void>();
+        final turnedOff = Completer<void>();
+        h.answer = (r) async {
+          if (r.url.path != '/api/v1/app-opens') return null;
+          refusal.complete();
+          await turnedOff.future;
+          return refused('stale_timestamp');
+        };
+        h.initialLink = 'https://demo.adto.app/spring';
+        await FlutterAdto().initialize(config);
+        await refusal.future;
+        await FlutterAdto().setEnabled(false);
+        turnedOff.complete();
+        await h.settle();
+        expect(
+          h.requests.where((r) => r.url.path == '/api/v1/app-opens'),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'an event keeps the clock it was recorded on when the phone clock changes before it is sent',
+      () async {
+        var serverAhead = Duration.zero;
+        h.serverClock = () => DateTime.now().add(serverAhead);
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        await FlutterAdto().trackEvent('before_the_change');
+        // The phone's clock is set three hours back; an answer tells it.
+        serverAhead = gap;
+        await FlutterAdto().resolveLink('demo', 'spring');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(
+          minutesOff(events().single['client_timestamp'], DateTime.now()),
+          lessThan(2),
+        );
+        expect(
+          events().single.keys.where((k) => '$k'.startsWith('_')),
+          isEmpty,
+        );
+      },
+    );
+
+    test('the ping day saved is the server day its answer told', () async {
+      const dayAhead = Duration(hours: 24);
+      h.deviceId = 'android-id-1';
+      h.answer =
+          (r) async =>
+              r.url.path == '/api/v1/device-ping'
+                  ? http.Response(
+                    '{"ok":true}',
+                    200,
+                    headers: {
+                      'content-type': 'application/json',
+                      'date': HttpDate.format(DateTime.now().add(dayAhead)),
+                      'x-request-id': 'r-ping',
+                    },
+                  )
+                  : null;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      expect(h.paths, contains('POST /api/v1/device-ping'));
+      expect(SdkStateStore().pingDay, utcDay(DateTime.now().add(dayAhead)));
+    });
+
+    test(
       'an event batch refused for the clock waits for the next send',
       () async {
         await FlutterAdto().initialize(config);

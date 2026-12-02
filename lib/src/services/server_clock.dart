@@ -3,11 +3,17 @@ import 'dart:io' show HttpDate;
 
 import 'package:http/http.dart' as http;
 
-import 'sdk_signature.dart';
-
 /// A gap under this is no gap: Date is to the second and the answer took
 /// time to arrive.
 const Duration clockGapMin = Duration(minutes: 1);
+
+/// On a queued event: the clock gap the SDK knew when the event was queued
+/// (its `client_timestamp`), in milliseconds. Kept on the device, never sent.
+const String eventClockGapKey = '_adto_clock_gap_ms';
+
+/// On a queued event: the clock gap the SDK knew when the link in its
+/// `open_at` opened the app, in milliseconds. Kept on the device, never sent.
+const String openClockGapKey = '_adto_open_clock_gap_ms';
 
 /// How far the phone's clock is from AdTo's, learned from the Date header of
 /// the API's own answers (they carry an x-request-id; a proxy's or a captive
@@ -24,9 +30,13 @@ class ServerClock {
 
   final DateTime Function() _deviceNow;
   Duration _offset = Duration.zero;
+  bool _known = false;
 
   /// Server time minus phone time; zero until an answer said otherwise.
   Duration get offset => _offset;
+
+  /// Whether an answer of this launch told the server's time.
+  bool get known => _known;
 
   /// The time on the server's clock, as far as the phone knows it.
   DateTime now() => _deviceNow().add(_offset);
@@ -46,6 +56,37 @@ class ServerClock {
     }
     final gap = server.difference(_deviceNow());
     _offset = gap.abs() >= clockGapMin ? gap : Duration.zero;
+    _known = true;
+  }
+
+  /// The gap to note on something recorded now, or null while no answer
+  /// told the time.
+  int? gapToRecordMs() => _known ? _offset.inMilliseconds : null;
+
+  /// A queued event as it is sent: its phone times moved to the server's
+  /// clock, each by the gap known when it was recorded (or, recorded before
+  /// any answer, by today's), and the on-device notes left out. While no
+  /// answer of this launch told the time the batch is signed on the phone's
+  /// clock, so its times stay on it too and the server moves both alike.
+  Map<String, Object?> eventToSend(Map<String, Object?> event) {
+    final sent =
+        Map<String, Object?>.of(event)
+          ..remove(eventClockGapKey)
+          ..remove(openClockGapKey);
+    if (!_known) return sent;
+    Duration gapOf(Object? recorded) =>
+        recorded is int ? Duration(milliseconds: recorded) : _offset;
+    sent['client_timestamp'] = shiftIso(
+      event['client_timestamp'],
+      gapOf(event[eventClockGapKey]),
+    );
+    if (event.containsKey('open_at')) {
+      sent['open_at'] = shiftIso(
+        event['open_at'],
+        gapOf(event[openClockGapKey]),
+      );
+    }
+    return sent;
   }
 }
 
@@ -56,11 +97,44 @@ Object? shiftIso(Object? value, Duration offset) {
   return t == null ? value : t.toUtc().add(offset).toIso8601String();
 }
 
-/// The SDK's HTTP client: every answer tells [clock] the server's time, and
-/// a signed call the server refused for the phone's clock (stale_timestamp)
-/// is signed again on the server's time and sent once more: the refusal
-/// counted nothing. Not an event batch, whose event times must be on the
-/// clock it is signed on: the queue sends it again, on the new time.
+/// Whether the server refused the call for the phone's clock.
+bool refusedForClock(http.Response response) {
+  if (response.statusCode != 401) return false;
+  try {
+    final body = jsonDecode(response.body);
+    final error = body is Map ? body['error'] : null;
+    return error is Map && error['code'] == 'stale_timestamp';
+  } catch (_) {
+    return false;
+  }
+}
+
+/// One signed call. [send] signs as it sends, so a second send is signed
+/// again. A call the server refused for the phone's clock (stale_timestamp),
+/// when that answer told [clock] a different time, is sent once more on it:
+/// the refusal counted nothing. Only within [timeout] from the start, so
+/// nothing is sent after the caller gave up, and only while [stillWanted]
+/// says so (a report of the SDK's own: collection still on). An event batch
+/// does not come here: its event times must be on the clock it is signed
+/// on, and the queue sends it again on the new time.
+Future<http.Response> sendSigned(
+  ServerClock clock,
+  Future<http.Response> Function() send, {
+  required Duration timeout,
+  bool Function()? stillWanted,
+}) async {
+  final watch = Stopwatch()..start();
+  final gapBefore = clock.offset;
+  final first = await send().timeout(timeout);
+  if (!refusedForClock(first)) return first;
+  final moved = (clock.offset - gapBefore).abs();
+  final left = timeout - watch.elapsed;
+  if (moved < clockGapMin || left <= Duration.zero) return first;
+  if (stillWanted != null && !stillWanted()) return first;
+  return send().timeout(left);
+}
+
+/// The SDK's HTTP client: every answer tells [clock] the server's time.
 class ServerClockClient extends http.BaseClient {
   ServerClockClient(this._inner, {ServerClock? clock})
     : clock = clock ?? ServerClock();
@@ -72,64 +146,9 @@ class ServerClockClient extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final response = await _inner.send(request);
     clock.observe(response.headers);
-    final sentTs = int.tryParse(request.headers['x-adto-timestamp'] ?? '');
-    final auth = request.headers['authorization'];
-    if (response.statusCode != 401 ||
-        sentTs == null ||
-        auth == null ||
-        request is! http.Request ||
-        request.url.path.endsWith('/api/v1/events')) {
-      return response;
-    }
-    final bytes = await response.stream.toBytes();
-    final read = http.StreamedResponse(
-      Stream.value(bytes),
-      response.statusCode,
-      contentLength: bytes.length,
-      request: response.request,
-      headers: response.headers,
-      isRedirect: response.isRedirect,
-      persistentConnection: response.persistentConnection,
-      reasonPhrase: response.reasonPhrase,
-    );
-    if (_errorCode(bytes) != 'stale_timestamp') return read;
-    final apiKey =
-        auth
-            .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '')
-            .trim();
-    final resigned = sdkSignatureHeaders(
-      apiKey,
-      utf8.decode(request.bodyBytes),
-      now: clock.now(),
-    );
-    // The answer told no other time: sending again would be refused again.
-    final moved = int.parse(resigned['x-adto-timestamp']!) - sentTs;
-    if (moved.abs() < clockGapMin.inSeconds) return read;
-    final again =
-        http.Request(request.method, request.url)
-          ..headers.addAll(request.headers)
-          ..headers.addAll(resigned)
-          ..followRedirects = request.followRedirects
-          ..maxRedirects = request.maxRedirects
-          ..persistentConnection = request.persistentConnection
-          ..bodyBytes = request.bodyBytes;
-    final answer = await _inner.send(again);
-    clock.observe(answer.headers);
-    return answer;
+    return response;
   }
 
   @override
   void close() => _inner.close();
-}
-
-/// The error code of an API error body, or null.
-String? _errorCode(List<int> bytes) {
-  try {
-    final body = jsonDecode(utf8.decode(bytes));
-    final error = body is Map ? body['error'] : null;
-    final code = error is Map ? error['code'] : null;
-    return code is String ? code : null;
-  } catch (_) {
-    return null;
-  }
 }
