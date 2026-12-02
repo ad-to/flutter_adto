@@ -464,3 +464,5 @@ A `NavigatorObserver` for `MaterialApp(navigatorObservers: [...])` or `GoRouter(
 ## Package version
 
 `flutter_adto` sends `x-adto-sdk: flutter_adto/<version>` on every signed call, and also reports its version in the `User-Agent` header (`AdtoSDK/<version> (<platform>)`) and in the `flutter_plugin_version` metadata of clicks and installs. The version constants are internal (`lib/src/version.dart`) and match `pubspec.yaml`.
+
+Signed calls carry the time they were made, which the server accepts within 30 minutes of its own. A phone whose clock is a minute or more off (a wrong time zone, a time set by hand) learns the server's time from the `Date` header of the API's answers and signs on it, and its events' times go on it too. A call the server refused for the clock (`stale_timestamp`) is sent once more on the server's time; an event batch waits for the queue's next send instead. The gap is not stored: each launch learns it again from its first answer.

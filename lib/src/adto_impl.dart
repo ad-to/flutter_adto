@@ -32,6 +32,7 @@ import 'services/screen_params.dart';
 import 'services/sdk_signature.dart';
 import 'services/sdk_config_store.dart';
 import 'services/sdk_state_store.dart';
+import 'services/server_clock.dart';
 import 'services/transport_error.dart';
 import 'version.dart';
 
@@ -51,7 +52,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   /// Private constructor
   FlutterAdtoImpl._internal({http.Client? httpClient})
-    : _httpClient = httpClient ?? http.Client();
+    : _httpClient = ServerClockClient(httpClient ?? http.Client());
 
   /// Tests: replace the singleton with a fresh SDK object (dispose() closes
   /// its streams for good) that sends every request through [httpClient].
@@ -107,8 +108,12 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// BehaviorSubject for app install events - automatically handles late subscribers
   final _appInstallSubject = BehaviorSubject<AdtoAppInstallResponse>();
 
-  /// HTTP client
-  final http.Client _httpClient;
+  /// The HTTP client every request goes through: it learns the server's time from the
+  /// answers and sends a call refused for the phone's clock once more.
+  final ServerClockClient _httpClient;
+
+  /// The server's time as the API's answers tell it: what calls are signed on.
+  ServerClock get _serverClock => _httpClient.clock;
 
   /// Device service for collecting device information
   final _deviceService = DeviceService();
@@ -266,7 +271,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // The SDK build, stored on installs, events and clicks so the operator
     // sees which versions are still in the wild.
     'x-adto-sdk': sdkIdentity,
-    ...sdkSignatureHeaders(_config!.apiKey, rawBody),
+    ...sdkSignatureHeaders(_config!.apiKey, rawBody, now: _serverClock.now()),
   };
 
   void _log(String message) {
@@ -2176,7 +2181,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// sent and the rest are skipped. Fire-and-forget.
   Future<void> _sendDevicePing() async {
     if (!_sdkState.enabled) return;
-    final today = _utcDay(DateTime.now());
+    // The server's UTC day, which it keeps one row per device for.
+    final today = _utcDay(_serverClock.now());
     if (_sdkState.pingDay == today) return;
     try {
       final deviceId = await _deviceIdForTelemetry();
@@ -2220,10 +2226,26 @@ final class FlutterAdtoImpl implements FlutterAdto {
     try {
       await _installBeforeEvents();
       final deviceId = await _deviceIdForTelemetry();
+      // The queue holds the phone's times; they go on the clock the batch is
+      // signed on (nothing awaited in between), or the server would move
+      // them by the gap a second time. The queued copies stay as they were.
+      final offset = _serverClock.offset;
+      final events =
+          offset == Duration.zero
+              ? batch
+              : [
+                for (final e in batch)
+                  {
+                    ...e,
+                    'client_timestamp': shiftIso(e['client_timestamp'], offset),
+                    if (e.containsKey('open_at'))
+                      'open_at': shiftIso(e['open_at'], offset),
+                  },
+              ];
       final body = jsonEncode({
         if (deviceId != null) 'device_id': deviceId,
         if (_lastInstallId != null) 'install_id': _lastInstallId,
-        'events': batch,
+        'events': events,
       });
       final response = await _httpClient
           .post(

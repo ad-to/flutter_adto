@@ -14,8 +14,16 @@ import 'package:crypto/crypto.dart';
 /// empty string. The ts+body binding makes in-window replays harmless while
 /// tolerating device-clock skew inside the server's ±30-minute window
 /// (AppsFlyer's af_sig pattern).
-Map<String, String> sdkSignatureHeaders(String apiKey, String rawBody) {
-  final ts = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+///
+/// [now] is the time to sign with: the server's, when the phone's clock is
+/// off (ServerClock); the phone's otherwise.
+Map<String, String> sdkSignatureHeaders(
+  String apiKey,
+  String rawBody, {
+  DateTime? now,
+}) {
+  final ts =
+      ((now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000).toString();
   final bodyHash = sha256.convert(utf8.encode(rawBody)).toString();
   final mac =
       Hmac(
