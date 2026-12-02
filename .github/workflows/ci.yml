@@ -15,7 +15,7 @@ permissions:
 
 env:
   # One pinned toolchain so the formatter and the analyzer agree with local runs.
-  FLUTTER_VERSION: 3.47.6
+  FLUTTER_VERSION: 3.50.1
 
 # Actions are pinned by commit SHA; the comment names the release. The Ubuntu
 # image is pinned too: ubuntu-latest moves to 26.04 from 2026-10-19

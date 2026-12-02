@@ -1,6 +1,9 @@
 import 'package:example/app.dart';
 import 'package:example/main.dart';
 import 'package:example/trails.dart';
+// Flutter 3.50 deprecates this library for package:material_ui; this package
+// still supports Flutter 3.29, so it keeps the SDK import.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 

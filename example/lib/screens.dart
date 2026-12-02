@@ -1,3 +1,6 @@
+// Flutter 3.50 deprecates this library for package:material_ui; this package
+// still supports Flutter 3.29, so it keeps the SDK import.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_adto/flutter_adto.dart';
