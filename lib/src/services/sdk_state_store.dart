@@ -18,16 +18,28 @@ import 'sdk_storage.dart';
 /// The AdTo link that last opened the app, stamped on every later
 /// event so the server can credit a re-engagement.
 class LastOpen {
-  const LastOpen({required this.slug, this.clickId, required this.openedAt});
+  const LastOpen({
+    required this.slug,
+    this.clickId,
+    required this.openedAt,
+    this.clockGapMs,
+  });
 
   final String slug;
   final String? clickId;
+
+  /// When the link opened the app, on the phone's clock.
   final DateTime openedAt;
+
+  /// The server's clock minus the phone's when the link opened the app, in
+  /// milliseconds (ServerClock); null when no answer had told it yet.
+  final int? clockGapMs;
 
   Map<String, Object?> toJson() => {
     'slug': slug,
     if (clickId != null) 'click_id': clickId,
     'opened_at': openedAt.toUtc().toIso8601String(),
+    if (clockGapMs != null) 'clock_gap_ms': clockGapMs,
   };
 
   static LastOpen? fromJson(Object? json) {
@@ -39,6 +51,8 @@ class LastOpen {
       slug: slug,
       clickId: validClickId(json['click_id']),
       openedAt: at,
+      clockGapMs:
+          json['clock_gap_ms'] is int ? json['clock_gap_ms'] as int : null,
     );
   }
 }

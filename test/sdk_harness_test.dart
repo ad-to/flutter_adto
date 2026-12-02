@@ -38,6 +38,10 @@ class Harness {
   /// Canned answers by path, ahead of the defaults.
   final responses = <String, String>{};
 
+  /// The server's clock: when set, every answer carries its Date header and
+  /// an x-request-id, as the API's own answers do.
+  DateTime Function()? serverClock;
+
   /// Answers ahead of [responses], for a reply that waits or depends on the
   /// request (null: fall through).
   Future<http.Response?> Function(http.Request request)? answer;
@@ -120,7 +124,13 @@ class Harness {
       requests.add(request);
       final answered = await answer?.call(request);
       if (answered != null) return answered;
-      final json = {'content-type': 'application/json'};
+      final json = {
+        'content-type': 'application/json',
+        if (serverClock != null) ...{
+          'date': HttpDate.format(serverClock!()),
+          'x-request-id': 'r-${requests.length}',
+        },
+      };
       final canned = responses[request.url.path];
       if (canned != null) return http.Response(canned, 200, headers: json);
       if (request.url.path == '/api/v1/app-installs') {
@@ -1433,6 +1443,271 @@ void main() {
         // The app can still tell "no connection" by the exception itself.
         expect(adtoError.cause, same(offline));
         expect(adtoError.cause, isA<SocketException>());
+      },
+    );
+  });
+
+  group('a phone clock that is wrong', () {
+    // The tests cannot move the phone's clock, so the server's moves: a
+    // server 3 hours ahead is a phone 3 hours behind.
+    const gap = Duration(hours: 3);
+    const windowS = 30 * 60;
+    DateTime serverNow() => DateTime.now().add(gap);
+    int skewS(http.Request r) =>
+        int.parse(r.headers['x-adto-timestamp']!) -
+        serverNow().millisecondsSinceEpoch ~/ 1000;
+    double minutesOff(Object? iso, DateTime from) =>
+        DateTime.parse(iso as String).difference(from).inSeconds.abs() / 60;
+    List<Map> events() => [
+      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+        ...((jsonDecode(r.body) as Map)['events'] as List).cast<Map>(),
+    ];
+    http.Response refused(String code) => http.Response(
+      jsonEncode({
+        'error': {'code': code, 'message': 'refused', 'request_id': 'r'},
+      }),
+      401,
+      headers: {
+        'content-type': 'application/json',
+        'date': HttpDate.format(serverNow()),
+        'x-request-id': 'r-401',
+      },
+    );
+
+    /// Answers like the server: a call outside the window that it does not
+    /// serve from a wrong clock is refused with stale_timestamp. Only the
+    /// refusals carry the time, so the SDK first learns it from one.
+    Future<http.Response?> Function(http.Request) refuseOutsideWindow(
+      List<String> paths,
+    ) =>
+        (r) async =>
+            paths.contains(r.url.path) && skewS(r).abs() > windowS
+                ? refused('stale_timestamp')
+                : null;
+
+    test(
+      'signs on the server clock and sends event times on it, once an answer said the time',
+      () async {
+        h.serverClock = serverNow;
+        h.initialLink = 'https://demo.adto.app/spring';
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        await FlutterAdto().trackEvent('cart_viewed');
+        await FlutterAdto().flush();
+        await h.settle();
+
+        // The first call went out on the phone clock; every call after the
+        // first answer is in the window.
+        final later =
+            h.requests
+                .skip(1)
+                .where((r) => r.headers['x-adto-timestamp'] != null)
+                .toList();
+        expect(later, isNotEmpty);
+        for (final r in later) {
+          expect(skewS(r).abs(), lessThan(windowS), reason: r.url.path);
+        }
+        final event = events().single;
+        expect(minutesOff(event['client_timestamp'], serverNow()), lessThan(2));
+        expect(minutesOff(event['open_at'], serverNow()), lessThan(2));
+      },
+    );
+
+    test('a batch sent again is moved once, not once per send', () async {
+      h.serverClock = serverNow;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      var eventCalls = 0;
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/events' || eventCalls++ > 0) return null;
+        return http.Response(
+          '{"error":{"code":"unavailable","message":"down","request_id":"r"}}',
+          503,
+          headers: {
+            'content-type': 'application/json',
+            'date': HttpDate.format(serverNow()),
+            'x-request-id': 'r-503',
+          },
+        );
+      };
+      await FlutterAdto().trackEvent('a');
+      await FlutterAdto().flush();
+      await FlutterAdto().flush();
+      await h.settle();
+      final sent = events();
+      expect(sent, hasLength(2));
+      for (final e in sent) {
+        expect(minutesOff(e['client_timestamp'], serverNow()), lessThan(2));
+      }
+    });
+
+    test(
+      'with no time from the server, calls and event times stay on the phone clock',
+      () async {
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        await FlutterAdto().trackEvent('a');
+        await FlutterAdto().flush();
+        await h.settle();
+        for (final r in h.requests.where(
+          (r) => r.headers['x-adto-timestamp'] != null,
+        )) {
+          expect((skewS(r) + gap.inSeconds).abs(), lessThan(60));
+        }
+        expect(
+          minutesOff(events().single['client_timestamp'], DateTime.now()),
+          lessThan(2),
+        );
+      },
+    );
+
+    test('a phone under a minute off keeps its own clock', () async {
+      h.serverClock = () => DateTime.now().add(const Duration(seconds: 30));
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      for (final r in h.requests.where(
+        (r) => r.headers['x-adto-timestamp'] != null,
+      )) {
+        final phoneSkew =
+            int.parse(r.headers['x-adto-timestamp']!) -
+            DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        expect(phoneSkew.abs(), lessThan(5));
+      }
+    });
+
+    test(
+      'a link open or click the server refused for the clock is sent once more, on its clock',
+      () async {
+        h.answer = refuseOutsideWindow(['/api/v1/app-opens', '/api/v1/clicks']);
+        h.initialLink = 'https://demo.adto.app/spring';
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        var resent = 0;
+        for (final path in ['/api/v1/app-opens', '/api/v1/clicks']) {
+          final sent = h.requests.where((r) => r.url.path == path).toList();
+          // Refused once at most; a call after the refusal is signed on the
+          // server's time.
+          expect(sent.length, inInclusiveRange(1, 2), reason: path);
+          expect(skewS(sent.last).abs(), lessThan(windowS), reason: path);
+          if (sent.length == 2) {
+            resent++;
+            expect(skewS(sent.first).abs(), greaterThan(windowS));
+            expect(sent.last.body, sent.first.body);
+          }
+        }
+        expect(resent, greaterThanOrEqualTo(1));
+      },
+    );
+
+    test('another 401 is not sent again', () async {
+      h.answer =
+          (r) async =>
+              r.url.path == '/api/v1/app-opens'
+                  ? refused('invalid_signature')
+                  : null;
+      h.initialLink = 'https://demo.adto.app/spring';
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      expect(
+        h.requests.where((r) => r.url.path == '/api/v1/app-opens'),
+        hasLength(1),
+      );
+    });
+
+    test(
+      'a link open refused for the clock is not sent again once collection is off',
+      () async {
+        final refusal = Completer<void>();
+        final turnedOff = Completer<void>();
+        h.answer = (r) async {
+          if (r.url.path != '/api/v1/app-opens') return null;
+          refusal.complete();
+          await turnedOff.future;
+          return refused('stale_timestamp');
+        };
+        h.initialLink = 'https://demo.adto.app/spring';
+        await FlutterAdto().initialize(config);
+        await refusal.future;
+        await FlutterAdto().setEnabled(false);
+        turnedOff.complete();
+        await h.settle();
+        expect(
+          h.requests.where((r) => r.url.path == '/api/v1/app-opens'),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'an event keeps the clock it was recorded on when the phone clock changes before it is sent',
+      () async {
+        var serverAhead = Duration.zero;
+        h.serverClock = () => DateTime.now().add(serverAhead);
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        await FlutterAdto().trackEvent('before_the_change');
+        // The phone's clock is set three hours back; an answer tells it.
+        serverAhead = gap;
+        await FlutterAdto().resolveLink('demo', 'spring');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(
+          minutesOff(events().single['client_timestamp'], DateTime.now()),
+          lessThan(2),
+        );
+        expect(
+          events().single.keys.where((k) => '$k'.startsWith('_')),
+          isEmpty,
+        );
+      },
+    );
+
+    test('the ping day saved is the server day its answer told', () async {
+      const dayAhead = Duration(hours: 24);
+      h.deviceId = 'android-id-1';
+      h.answer =
+          (r) async =>
+              r.url.path == '/api/v1/device-ping'
+                  ? http.Response(
+                    '{"ok":true}',
+                    200,
+                    headers: {
+                      'content-type': 'application/json',
+                      'date': HttpDate.format(DateTime.now().add(dayAhead)),
+                      'x-request-id': 'r-ping',
+                    },
+                  )
+                  : null;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      expect(h.paths, contains('POST /api/v1/device-ping'));
+      expect(SdkStateStore().pingDay, utcDay(DateTime.now().add(dayAhead)));
+    });
+
+    test(
+      'an event batch refused for the clock waits for the next send',
+      () async {
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        h.answer = refuseOutsideWindow(['/api/v1/events']);
+        await FlutterAdto().trackEvent('a');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(
+          h.requests.where((r) => r.url.path == '/api/v1/events'),
+          hasLength(1),
+        );
+        // The refusal said the time: the next send is on it, times and all.
+        await FlutterAdto().flush();
+        await h.settle();
+        final sent =
+            h.requests.where((r) => r.url.path == '/api/v1/events').toList();
+        expect(sent, hasLength(2));
+        expect(skewS(sent.last).abs(), lessThan(windowS));
+        expect(
+          minutesOff(events().last['client_timestamp'], serverNow()),
+          lessThan(2),
+        );
       },
     );
   });

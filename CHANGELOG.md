@@ -25,6 +25,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Phones whose clock is wrong** (a wrong time zone, a time set by hand) sign their calls, and
+  send their events' times, on the server's clock, learned from the `Date` header of the API's
+  answers. A call the server refused for the clock (`stale_timestamp`) is sent once more on it, so
+  link opens and clicks from such phones are no longer lost.
+
 - **Network error messages no longer include the request URL.** The URL can contain the device
   id, which then ended up in crash reports. The message still says what went wrong, for example
   `Failed host lookup: 'api.adto.app'`.

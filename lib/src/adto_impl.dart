@@ -32,6 +32,7 @@ import 'services/screen_params.dart';
 import 'services/sdk_signature.dart';
 import 'services/sdk_config_store.dart';
 import 'services/sdk_state_store.dart';
+import 'services/server_clock.dart';
 import 'services/transport_error.dart';
 import 'version.dart';
 
@@ -51,7 +52,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   /// Private constructor
   FlutterAdtoImpl._internal({http.Client? httpClient})
-    : _httpClient = httpClient ?? http.Client();
+    : _httpClient = ServerClockClient(httpClient ?? http.Client());
 
   /// Tests: replace the singleton with a fresh SDK object (dispose() closes
   /// its streams for good) that sends every request through [httpClient].
@@ -107,8 +108,12 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// BehaviorSubject for app install events - automatically handles late subscribers
   final _appInstallSubject = BehaviorSubject<AdtoAppInstallResponse>();
 
-  /// HTTP client
-  final http.Client _httpClient;
+  /// The HTTP client every request goes through: it learns the server's time from the
+  /// answers and sends a call refused for the phone's clock once more.
+  final ServerClockClient _httpClient;
+
+  /// The server's time as the API's answers tell it: what calls are signed on.
+  ServerClock get _serverClock => _httpClient.clock;
 
   /// Device service for collecting device information
   final _deviceService = DeviceService();
@@ -266,8 +271,21 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // The SDK build, stored on installs, events and clicks so the operator
     // sees which versions are still in the wild.
     'x-adto-sdk': sdkIdentity,
-    ...sdkSignatureHeaders(_config!.apiKey, rawBody),
+    ...sdkSignatureHeaders(_config!.apiKey, rawBody, now: _serverClock.now()),
   };
+
+  /// A signed call, sent once more on the server's time after a clock
+  /// refusal (sendSigned).
+  Future<http.Response> _signedCall(
+    Future<http.Response> Function() send, {
+    required Duration timeout,
+    bool Function()? stillWanted,
+  }) => sendSigned(
+    _serverClock,
+    send,
+    timeout: timeout,
+    stillWanted: stillWanted,
+  );
 
   void _log(String message) {
     if (_config?.enableDebugLogging == true) {
@@ -695,20 +713,25 @@ final class FlutterAdtoImpl implements FlutterAdto {
     _ensureInitialized();
     final raw = body == null ? '' : jsonEncode(body);
     final uri = Uri.parse('${_config!.effectiveBaseUrl}$path');
-    final headers = <String, String>{
-      if (auth) ..._authHeaders(raw, jsonBody: body != null),
-      if (!auth && body != null) 'Content-Type': 'application/json',
-      'User-Agent': _sdkUserAgent,
-    };
-    final http.Response response;
-    try {
-      response = await switch (method) {
+    // Signed on each send, so a send again after a clock refusal is too.
+    Future<http.Response> send() {
+      final headers = <String, String>{
+        if (auth) ..._authHeaders(raw, jsonBody: body != null),
+        if (!auth && body != null) 'Content-Type': 'application/json',
+        'User-Agent': _sdkUserAgent,
+      };
+      return switch (method) {
         'GET' => _httpClient.get(uri, headers: headers),
         'POST' => _httpClient.post(uri, headers: headers, body: raw),
         'PUT' => _httpClient.put(uri, headers: headers, body: raw),
         'DELETE' => _httpClient.delete(uri, headers: headers),
         _ => throw ArgumentError(method),
-      }.timeout(timeout);
+      };
+    }
+
+    final http.Response response;
+    try {
+      response = await _signedCall(send, timeout: timeout);
     } on TimeoutException catch (e) {
       throw AdtoError.networkError('$failure: request timed out', cause: e);
     } catch (e) {
@@ -1235,13 +1258,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (linkParams.isNotEmpty) clickData['link_params'] = linkParams;
 
       final body = jsonEncode(clickData);
-      final response = await _httpClient
-          .post(
-            Uri.parse('${_config!.effectiveBaseUrl}/api/v1/clicks'),
-            headers: {..._authHeaders(body), 'User-Agent': _sdkUserAgent},
-            body: body,
-          )
-          .timeout(_httpTimeout);
+      final generation = _consentGeneration;
+      final response = await _signedCall(
+        () => _httpClient.post(
+          Uri.parse('${_config!.effectiveBaseUrl}/api/v1/clicks'),
+          headers: {..._authHeaders(body), 'User-Agent': _sdkUserAgent},
+          body: body,
+        ),
+        timeout: _httpTimeout,
+        stillWanted:
+            () => _sdkState.enabled && generation == _consentGeneration,
+      );
 
       if (response.statusCode == 200) {
         _log(
@@ -1275,7 +1302,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
       slug: slug,
       clickId: clickId,
       openedAt: openedAt ?? DateTime.now(),
+      clockGapMs: _serverClock.gapToRecordMs(),
     );
+    final generation = _consentGeneration;
     final saved = _sdkState.setLastOpen(open);
     unawaited(saved);
     try {
@@ -1297,16 +1326,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
         if (deviceId != null) 'device_id': deviceId,
         if (_lastInstallId != null) 'install_id': _lastInstallId,
       });
-      final response = await _httpClient
-          .post(
-            Uri.parse('${_config!.effectiveBaseUrl}/api/v1/app-opens'),
-            headers: {
-              ..._authHeaders(body),
-              HttpHeaders.userAgentHeader: _sdkUserAgent,
-            },
-            body: body,
-          )
-          .timeout(_httpTimeout);
+      final response = await _signedCall(
+        () => _httpClient.post(
+          Uri.parse('${_config!.effectiveBaseUrl}/api/v1/app-opens'),
+          headers: {
+            ..._authHeaders(body),
+            HttpHeaders.userAgentHeader: _sdkUserAgent,
+          },
+          body: body,
+        ),
+        timeout: _httpTimeout,
+        stillWanted:
+            () => _sdkState.enabled && generation == _consentGeneration,
+      );
       if (response.statusCode == 404 || response.statusCode == 410) {
         // Not an open the server counts; the earlier one stands.
         await saved;
@@ -2176,7 +2208,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// sent and the rest are skipped. Fire-and-forget.
   Future<void> _sendDevicePing() async {
     if (!_sdkState.enabled) return;
-    final today = _utcDay(DateTime.now());
+    // The server's UTC day, which it keeps one row per device for.
+    final today = _utcDay(_serverClock.now());
     if (_sdkState.pingDay == today) return;
     try {
       final deviceId = await _deviceIdForTelemetry();
@@ -2201,7 +2234,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
           )
           .timeout(_httpTimeout);
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        await _sdkState.setPingDay(today);
+        // On the server's clock as this answer told it: the first answer of
+        // a launch can be this one.
+        await _sdkState.setPingDay(_utcDay(_serverClock.now()));
       }
     } catch (_) {}
   }
@@ -2220,10 +2255,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
     try {
       await _installBeforeEvents();
       final deviceId = await _deviceIdForTelemetry();
+      // The queue holds the phone's times; they go on the clock the batch is
+      // signed on (nothing awaited in between), each by the gap known when
+      // it was recorded, or the server would move them a second time.
+      final events = [for (final e in batch) _serverClock.eventToSend(e)];
       final body = jsonEncode({
         if (deviceId != null) 'device_id': deviceId,
         if (_lastInstallId != null) 'install_id': _lastInstallId,
-        'events': batch,
+        'events': events,
       });
       final response = await _httpClient
           .post(
@@ -2279,11 +2318,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
         'customer_id': customerId,
       // UTC with its Z: the server compares it with its own clock (to drop events queued before an erasure).
       'client_timestamp': DateTime.now().toUtc().toIso8601String(),
+      // The clock gap known now, so a send after the phone's clock changed
+      // moves this time by the gap it was taken with (never sent).
+      if (_serverClock.gapToRecordMs() case final gap?) eventClockGapKey: gap,
       // The re-engagement context and this process's session.
       if (lastOpen != null) ...{
         'open_slug': lastOpen.slug,
         if (lastOpen.clickId != null) 'open_click_id': lastOpen.clickId,
         'open_at': lastOpen.openedAt.toUtc().toIso8601String(),
+        if (lastOpen.clockGapMs != null) openClockGapKey: lastOpen.clockGapMs,
       },
       'session_id': _sessionId,
     });
