@@ -54,6 +54,7 @@ void main() {
     expect(r.routing?.slug, 'promo');
     expect(r.routing?.confidence, 'guaranteed');
     expect(r.isReinstall, isFalse);
+    expect(r.countedAs, 'install');
     expect(r.network, isNull);
   });
 
