@@ -115,6 +115,28 @@ void main() {
     },
   );
 
+  test('countedAs says what the install counts as in the reports', () {
+    // A reinstall after a long absence counts as a new install.
+    final r = AdtoAppInstallResponse.fromJson({
+      'matched': false,
+      'type': 'organic',
+      'is_reinstall': true,
+      'counted_as': 'install',
+      'install_state': 'install',
+    });
+    expect(r.isReinstall, isTrue);
+    expect(r.countedAs, 'install');
+    expect(AdtoAppInstallResponse.fromJson(r.toJson()).countedAs, 'install');
+    // A server that does not send the field yet.
+    expect(
+      AdtoAppInstallResponse.fromJson({
+        'matched': false,
+        'type': 'organic',
+      }).countedAs,
+      isNull,
+    );
+  });
+
   test('claim responses carry claim / claim_reason', () {
     final r = AdtoAppInstallResponse.fromJson({
       'matched': true,

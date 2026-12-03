@@ -16,6 +16,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `instagram` or `facebook`, `placement` such as `instagram_reels`). A network has the install
   only when no AdTo link is credited, so `matched` and `type` keep their meanings. `null` while
   no network was asked.
+- **`AdtoAppInstallResponse.countedAs`** says what the install counts as in AdTo's reports:
+  `'install'`, `'reinstall'` or `'update'`. A reinstall after a long absence (the periods are
+  set per app on AdTo) counts as a new install: `countedAs` reads `'install'` while
+  `isReinstall` stays `true`.
 - **`AdtoError.cause`** holds the original error behind a network failure, for example a
   `SocketException` when the phone is offline or a `TimeoutException` when the server is slow.
   Use it to tell "no internet" apart from a real bug. Report `message`, not `cause`: the

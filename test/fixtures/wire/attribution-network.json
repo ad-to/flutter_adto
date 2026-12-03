@@ -7,6 +7,7 @@
   "match_confidence": null,
   "fraud_flags": [],
   "is_reinstall": false,
+  "counted_as": "install",
   "install_state": null,
   "routing": null,
   "apple_search_ads": {
