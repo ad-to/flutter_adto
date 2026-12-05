@@ -172,7 +172,8 @@ Events are saved on the phone and sent in batches. The dashboard shows them per 
 
 ```dart
 // Call when you know who the user is. Safe to call on every launch.
-await adto.identify(customerId: user.id, email: user.email);
+// Pass name, email and phone whenever the app has them; leave out the ones it doesn't (never a placeholder).
+await adto.identify(customerId: user.id, name: user.name, email: user.email, phone: user.phone);
 
 // A purchase. The same transactionId is counted only once.
 await adto.trackConversion(
