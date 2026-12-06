@@ -287,13 +287,15 @@ lists what is wrong. More: [Testing](https://docs.adto.app/sdk/testing/).
 - [`llms.txt`](llms.txt): the same reference in one file, for AI coding tools.
 - [`example/`](example): a Flutter app with every flow. Copy `env/dev.json.example` to
   `env/dev.json`, then `flutter run --dart-define-from-file=env/dev.json`.
+- [`example_shop/`](example_shop): a product catalog where sharing a product makes its AdTo
+  link, and the link opens the product's page, before or after the install.
 - [React Native SDK](https://github.com/ad-to/react-native-adto) and the
   [AdTo server](https://github.com/ad-to/adto).
 
 ## Development
 
 ```bash
-dart format --output=none --set-exit-if-changed lib test tool example/lib
+dart format --output=none --set-exit-if-changed lib test tool example/lib example_shop/lib
 flutter analyze
 flutter test
 ```
