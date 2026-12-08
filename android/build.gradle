@@ -49,6 +49,19 @@ if (!builtInKotlin
     project.pluginManager.apply('org.jetbrains.kotlin.android')
 }
 
+configurations {
+    robolectricSdk {
+        canBeConsumed = false
+        transitive = false
+    }
+}
+
+def robolectricSdkDir = layout.buildDirectory.dir('robolectric-sdk')
+def prepareRobolectricSdk = tasks.register('prepareRobolectricSdk', Sync) {
+    from configurations.robolectricSdk
+    into robolectricSdkDir
+}
+
 android {
     namespace 'app.adto.flutter_adto'
     compileSdk 36
@@ -85,6 +98,10 @@ android {
     testOptions {
         unitTests {
             includeAndroidResources = true
+            all { test ->
+                test.inputs.files(prepareRobolectricSdk).withPathSensitivity(PathSensitivity.RELATIVE)
+                test.systemProperty 'robolectric.dependency.dir', robolectricSdkDir.get().asFile.absolutePath
+            }
         }
     }
 }
@@ -101,6 +118,9 @@ dependencies {
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.17'
+    // API 34 from InstallReferrersTest's @Config, instrumented for Robolectric 4.17.
+    // Gradle resolves it before the tests so Robolectric can load it locally.
+    robolectricSdk 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
 
     // Samsung Galaxy Store (store.galaxy.samsung.installreferrer:
     // samsung_galaxystore_install_referrer:4.0.0) and Xiaomi GetApps
