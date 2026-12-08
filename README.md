@@ -31,7 +31,7 @@ With [AdTo](https://adto.app) you make links to your app. This package lets your
 
 ```yaml
 dependencies:
-  flutter_adto: ^1.0.0
+  flutter_adto: ^1.2.0
 ```
 
 You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
@@ -157,8 +157,10 @@ Good to know:
 
 When it can, AdTo uses exact signals instead of a guess:
 
-- **Android:** Google Play passes the tapped link to the app (the *install referrer*). Huawei
-  AppGallery and vivo work too. Nothing to set up.
+- **Android:** Google Play passes the tapped link to the app (the *install referrer*). Nothing
+  to set up. The SDK also reads the Huawei, vivo, Samsung and Xiaomi store referrers (Samsung
+  and Xiaomi need their client library in the app), but none of those four stores is confirmed
+  to pass the link through yet.
 - **iOS:** the AdTo web page copies the link, and the app reads it on the first launch. On
   iOS 16+ the user sees an "Allow Paste" alert. `adto.willShowPasteboardPrompt()` tells you
   beforehand, and `AdtoPasteButton` lets the user paste without the alert.
@@ -171,8 +173,8 @@ Full details: [Deterministic attribution](https://docs.adto.app/sdk/deterministi
 Events are saved on the phone and sent in batches. The dashboard shows them per link.
 
 ```dart
-// Call when you know who the user is. Safe to call on every launch.
-// Pass name, email and phone whenever the app has them; leave out the ones it doesn't (never a placeholder).
+// Call after sign-up, after every sign-in, and at launch when a session is restored.
+// Pass name, email and phone whenever the app has them; leave out the ones it doesn't.
 await adto.identify(customerId: user.id, name: user.name, email: user.email, phone: user.phone);
 
 // A purchase. The same transactionId is counted only once.
@@ -191,6 +193,9 @@ await adto.trackScreenView('product', params: {'id': 42});
 await adto.flush();   // send now
 await adto.logout();  // send now, then forget the user
 ```
+
+An identical `identify` is skipped, and the first one on a new install is the user's signup lead.
+Never pass a placeholder such as `"N/A"`; leave a field out when the app doesn't have it.
 
 ### Ask for consent first
 
@@ -277,8 +282,18 @@ link has no matching store referrer). On iOS, it is the link copied by the AdTo 
 "Allow Paste" tapped. Without one, you may get a route at `medium` confidence with
 `matched: false`.
 
-Something not working? `await adto.diagnostics()` checks your setup against the dashboard and
-lists what is wrong. More: [Testing](https://docs.adto.app/sdk/testing/).
+Something not working? `adto.diagnostics()` checks your build against the dashboard and lists
+what is wrong:
+
+```dart
+final report = await adto.diagnostics();
+for (final warning in report.warnings) print(warning);
+// e.g. "Android App Links: go.acme.com is none, not verified, so links open the browser."
+```
+
+It compares the bundle ID or package, the iOS URL scheme, App Links verification per host (Android
+12+), and whether the key belongs to the live account or its test environment. More:
+[Testing](https://docs.adto.app/sdk/testing/).
 
 ## More
 
@@ -288,8 +303,8 @@ lists what is wrong. More: [Testing](https://docs.adto.app/sdk/testing/).
 - [`llms.txt`](llms.txt): the same reference in one file, for AI coding tools.
 - [`example/`](example): a Flutter app with every flow. Copy `env/dev.json.example` to
   `env/dev.json`, then `flutter run --dart-define-from-file=env/dev.json`.
-- [React Native SDK](https://github.com/ad-to/react-native-adto) and the
-  [AdTo server](https://github.com/ad-to/adto).
+- [React Native SDK](https://github.com/ad-to/react-native-adto), which matches this one: the
+  same wire contract and test fixtures, and the same Kotlin and Swift for the native reads.
 
 ## Development
 
