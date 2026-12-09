@@ -18,6 +18,8 @@
   "og_image_url": null,
   "ios_deep_link_path": null,
   "android_deep_link_path": null,
+  "ios_redirect_url": null,
+  "android_redirect_url": null,
   "redirect_url": null,
   "fallback_url": null,
   "label": null,

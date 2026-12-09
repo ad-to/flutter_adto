@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **A URL per platform for phones without the app.** `createLink` and `updateLink` take
+  `iosRedirectUrl` and `androidRedirectUrl`, and `AdtoLink` and `AdtoRoutingRule` read them: an
+  iPhone or iPad without the app goes to the first, an Android phone to the second, and each
+  platform left `null` goes to its store. Needs the AdTo server release that adds the two
+  fields.
 - **`AdtoAppInstallResponse.network`** says which ad network has the install: Apple Ads (from
   the AdServices token) or Meta (from the Play install referrer, once the app's key is saved on
   AdTo). `touch` (`AdtoAdNetworkTouch`) names the campaign, ad group and ad with their ids, the
@@ -22,6 +27,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   cause's text can include the request URL.
 - When `getAttributionData()` fails before the server answers, the result is unknown, not
   organic. Try again later.
+
+### Deprecated
+
+- **`redirectUrl`**, the one URL both platforms shared. As a `createLink` or `updateLink`
+  argument it still sends `redirect_url`, which the server reads as both platforms' URL (a
+  platform given its own URL in the same call keeps it). `AdtoLink.redirectUrl` and
+  `AdtoRoutingRule.redirectUrl` are always `null` from that server release on; read the two new
+  fields. It goes in the next major version.
 
 ### Fixed
 

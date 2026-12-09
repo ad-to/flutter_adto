@@ -39,7 +39,15 @@ class AdtoLink {
   final String? iosDeepLinkPath;
   final String? androidDeepLinkPath;
 
-  /// Mobile destination when the app isn't installed (null = app stores)
+  /// Where an iPhone or iPad without the app goes (null = the App Store)
+  final String? iosRedirectUrl;
+
+  /// Where an Android phone without the app goes (null = the Play Store)
+  final String? androidRedirectUrl;
+
+  /// Always null: the server answers with [iosRedirectUrl] and
+  /// [androidRedirectUrl] and keeps this key, empty, for older apps.
+  @Deprecated('Always null. Read iosRedirectUrl and androidRedirectUrl.')
   final String? redirectUrl;
 
   /// Desktop destination (null = the app's fallback, then the QR page)
@@ -125,6 +133,9 @@ class AdtoLink {
     this.ogImageUrl,
     this.iosDeepLinkPath,
     this.androidDeepLinkPath,
+    this.iosRedirectUrl,
+    this.androidRedirectUrl,
+    @Deprecated('Always null. Pass iosRedirectUrl and androidRedirectUrl.')
     this.redirectUrl,
     this.fallbackUrl,
     this.label,
@@ -176,6 +187,8 @@ class AdtoLink {
       ogImageUrl: s('og_image_url'),
       iosDeepLinkPath: s('ios_deep_link_path'),
       androidDeepLinkPath: s('android_deep_link_path'),
+      iosRedirectUrl: s('ios_redirect_url'),
+      androidRedirectUrl: s('android_redirect_url'),
       redirectUrl: s('redirect_url'),
       fallbackUrl: s('fallback_url'),
       label: s('label'),
