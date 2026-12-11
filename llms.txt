@@ -101,6 +101,7 @@ The verdict on `onAppInstalled`, `currentAppInstall`, `getAttributionData()` and
 | `replayed` | `bool` | `false` | The server returned a stored verdict for a known attempt id |
 | `isReinstall` | `bool` | `false` | Server or client reinstall detection |
 | `installState` | `String?` | | `'install'`, `'reinstall'` or `'update'` |
+| `countedAs` | `String?` | | What the install counts as in AdTo's reports: `'install'`, `'reinstall'` or `'update'`. A reinstall after a long absence reads `'install'` while `isReinstall` stays `true` |
 | `claim` | `String?` | | `'upgraded'`, `'unchanged'` or `'rejected'` on claim responses |
 | `claimReason` | `String?` | | `'click_reuse'`, `'click_not_found'`, `'no_signal'`, `'already_deterministic'` or `'stale_click'` |
 | `appleSearchAds` | `AdtoAppleSearchAds?` | | `null` until a token was ever sent |
