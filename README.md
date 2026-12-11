@@ -31,7 +31,7 @@ With [AdTo](https://adto.app) you make links to your app. This package lets your
 
 ```yaml
 dependencies:
-  flutter_adto: ^1.2.0
+  flutter_adto: ^1.3.0
 ```
 
 You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
