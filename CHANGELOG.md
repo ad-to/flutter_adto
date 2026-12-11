@@ -10,10 +10,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - **A URL per platform for phones without the app.** `createLink` and `updateLink` take
-  `iosRedirectUrl` and `androidRedirectUrl`, and `AdtoLink` and `AdtoRoutingRule` read them: an
-  iPhone or iPad without the app goes to the first, an Android phone to the second, and each
-  platform left `null` goes to its store. Needs the AdTo server release that adds the two
-  fields.
+  `iosRedirectUrl` and `androidRedirectUrl`, and `AdtoLink` and `AdtoRoutingRule` read them.
+  On create, omitting a platform URL leaves its link-level override unset unless `redirectUrl`
+  supplies it. On update, omission keeps the saved URL unless the shorthand supplies it, and
+  `''` clears it. A matching rule can provide its own URL, with unset fields using the link's
+  values. Needs the AdTo server release that adds the two fields.
+- Custom implementations of `FlutterAdto`, including test fakes, must add `iosRedirectUrl` and `androidRedirectUrl` to `createLink` and `updateLink`.
 - **`AdtoAppInstallResponse.network`** says which ad network has the install: Apple Ads (from
   the AdServices token) or Meta (from the Play install referrer, once the app's key is saved on
   AdTo). `touch` (`AdtoAdNetworkTouch`) names the campaign, ad group and ad with their ids, the

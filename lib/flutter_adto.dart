@@ -27,9 +27,9 @@ abstract interface class FlutterAdto {
   /// tracking fields match the dashboard's create form.
   ///
   /// [iosRedirectUrl] and [androidRedirectUrl] are where an iPhone or iPad,
-  /// and an Android phone, without the app go instead of the store; each
-  /// platform uses its own (null: the store). The deprecated [redirectUrl]
-  /// sets both, except a platform that gets its own URL in the same call.
+  /// and an Android phone, without the app go when the link supplies the
+  /// destination. An omitted field leaves that override unset unless the
+  /// deprecated [redirectUrl] supplies it.
   Future<AdtoLink> createLink({
     required String slug,
     String? target,
@@ -72,9 +72,8 @@ abstract interface class FlutterAdto {
 
   /// Update a permanent link. A null argument keeps the stored value; pass
   /// `''` to clear a field (e.g. `target: ''` to inherit the app fallback).
-  /// [iosRedirectUrl] and [androidRedirectUrl] work as on [createLink]; the
-  /// deprecated [redirectUrl] sets or clears both, except a platform that
-  /// gets its own value in the same call.
+  /// For [iosRedirectUrl] and [androidRedirectUrl], the deprecated
+  /// [redirectUrl] sets or clears each platform omitted from the call.
   Future<AdtoLink> updateLink(
     String slug, {
     String? target,

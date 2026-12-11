@@ -24,9 +24,9 @@ class AdtoRoutingRule {
   /// matches (null: the link's own [AdtoLink.androidRedirectUrl]).
   final String? androidRedirectUrl;
 
-  /// Always null: the server answers with [iosRedirectUrl] and
-  /// [androidRedirectUrl], also for a rule it stored with one URL for both.
-  @Deprecated('Always null. Read iosRedirectUrl and androidRedirectUrl.')
+  /// Null from servers that return per-platform URLs, which omit this key
+  /// in rules. Older servers can return a shared URL here.
+  @Deprecated('Read iosRedirectUrl and androidRedirectUrl.')
   final String? redirectUrl;
   final String? fallbackUrl;
   final String? iosDeepLinkPath;
@@ -42,8 +42,7 @@ class AdtoRoutingRule {
     this.target,
     this.iosRedirectUrl,
     this.androidRedirectUrl,
-    @Deprecated('Always null. Pass iosRedirectUrl and androidRedirectUrl.')
-    this.redirectUrl,
+    @Deprecated('Pass iosRedirectUrl and androidRedirectUrl.') this.redirectUrl,
     this.fallbackUrl,
     this.iosDeepLinkPath,
     this.androidDeepLinkPath,
