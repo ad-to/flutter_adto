@@ -25,6 +25,11 @@ abstract interface class FlutterAdto {
   /// Create a permanent link. Only [slug] is required: a null [target]
   /// inherits the app's fallback URL. The routing, social-preview and
   /// tracking fields match the dashboard's create form.
+  ///
+  /// [iosRedirectUrl] and [androidRedirectUrl] are where an iPhone or iPad,
+  /// and an Android phone, without the app go when the link supplies the
+  /// destination. An omitted field leaves that override unset unless the
+  /// deprecated [redirectUrl] supplies it.
   Future<AdtoLink> createLink({
     required String slug,
     String? target,
@@ -32,6 +37,11 @@ abstract interface class FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -62,12 +72,19 @@ abstract interface class FlutterAdto {
 
   /// Update a permanent link. A null argument keeps the stored value; pass
   /// `''` to clear a field (e.g. `target: ''` to inherit the app fallback).
+  /// For [iosRedirectUrl] and [androidRedirectUrl], the deprecated
+  /// [redirectUrl] sets or clears each platform omitted from the call.
   Future<AdtoLink> updateLink(
     String slug, {
     String? target,
     Map<String, dynamic>? metadata,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,

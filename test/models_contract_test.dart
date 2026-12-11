@@ -84,6 +84,39 @@ void main() {
     expect(link.routingRules![1].redirectUrl, 'https://example.fr/m');
   });
 
+  test('a link and its rules read a URL per platform without the app', () {
+    final link = AdtoLink.fromJson({
+      'id': 'l4',
+      'slug': 'sale',
+      'target': null,
+      'url': 'https://acme.adto.app/sale',
+      'click_count': 0,
+      'created_at': '2026-10-12T10:00:00Z',
+      'ios_redirect_url': 'https://example.com/ios',
+      'android_redirect_url': 'https://example.com/android',
+      'redirect_url': null,
+      'routing_rules': [
+        {
+          'countries': ['DE'],
+          'ios_redirect_url': 'https://example.de/ios',
+        },
+        {
+          'languages': ['fr'],
+          'android_redirect_url': 'https://example.fr/android',
+        },
+      ],
+    });
+    expect(link.iosRedirectUrl, 'https://example.com/ios');
+    expect(link.androidRedirectUrl, 'https://example.com/android');
+    expect(link.redirectUrl, isNull, reason: 'the server sends it as null');
+    final rules = link.routingRules!;
+    expect(rules[0].iosRedirectUrl, 'https://example.de/ios');
+    expect(rules[0].androidRedirectUrl, isNull);
+    expect(rules[1].iosRedirectUrl, isNull);
+    expect(rules[1].androidRedirectUrl, 'https://example.fr/android');
+    expect(rules[0].redirectUrl, isNull);
+  });
+
   test('resolution parses a null target and exposes the deep-link paths', () {
     final r = AdtoLinkResolution.fromJson({
       'id': 'l1',

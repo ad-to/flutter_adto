@@ -30,9 +30,9 @@ Everything below is exported by `package:flutter_adto/flutter_adto.dart`. Nullab
 
 | Member | Signature | Endpoint |
 |---|---|---|
-| `createLink` | `Future<AdtoLink> createLink({required String slug, String? target, Map<String, dynamic>? metadata, String? appId, String? iosDeepLinkPath, String? androidDeepLinkPath, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `POST /api/v1/links`, expects 201 |
+| `createLink` | `Future<AdtoLink> createLink({required String slug, String? target, Map<String, dynamic>? metadata, String? appId, String? iosDeepLinkPath, String? androidDeepLinkPath, String? iosRedirectUrl, String? androidRedirectUrl, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `POST /api/v1/links`, expects 201. `iosRedirectUrl` and `androidRedirectUrl` are where an iPhone or iPad, and an Android phone, without the app go instead of the store; each platform uses its own. An omitted platform URL leaves that link-level override unset unless the deprecated `redirectUrl` supplies it. |
 | `createReferralLink` | `Future<AdtoLink> createReferralLink({required String customerId, String? campaign})` | `POST /api/v1/referral-links`; 201 the first time, 200 with the same link afterwards. Works with a plain SDK key. A new user who installs through it and signs up is recorded as the customer's referral. On that user's device, `install.link?.referrerCustomerId` (in `onAppInstalled` and `getAttributionData()`) names the customer; a reinstall (`install.isReinstall`) never records a referral. See [Referral programs](https://docs.adto.app/guides/referral-programs/). |
-| `updateLink` | `Future<AdtoLink> updateLink(String slug, {String? target, Map<String, dynamic>? metadata, String? iosDeepLinkPath, String? androidDeepLinkPath, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `PUT /api/v1/links/{slug}`. `null` keeps, `''` clears. |
+| `updateLink` | `Future<AdtoLink> updateLink(String slug, {String? target, Map<String, dynamic>? metadata, String? iosDeepLinkPath, String? androidDeepLinkPath, String? iosRedirectUrl, String? androidRedirectUrl, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `PUT /api/v1/links/{slug}`. `null` omits the field and keeps its stored value. `''` clears it. If you pass the deprecated `redirectUrl`, it sets or clears each omitted platform URL. |
 | `getLinks` | `Future<AdtoLinkPage> getLinks({int? limit, String? cursor})` | `GET /api/v1/links`; one page, newest first. `AdtoLinkPage` has `links`, `nextCursor` (pass it back as `cursor`) and `hasMore`. |
 | `getLink` | `Future<AdtoLink> getLink(String slug)` | `GET /api/v1/links/{slug}` |
 | `deleteLink` | `Future<void> deleteLink(String slug, {bool permanently = false})` | `DELETE /api/v1/links/{slug}`. The link stops working and leaves the lists; its clicks and the installs, events and app opens attributed to it stay, and the dashboard can restore it. `permanently: true` also deletes that history. |
@@ -155,7 +155,8 @@ A permanent link as the API returns it. All fields are `final`; `AdtoLink.fromJs
 | `metadata` | `Map<String, dynamic>?` | Returned as `customParameters` on attributed installs |
 | `ogTitle`, `ogDescription`, `ogImageUrl` | `String?` | Social preview overrides |
 | `iosDeepLinkPath`, `androidDeepLinkPath` | `String?` | In-app route per platform |
-| `redirectUrl` | `String?` | Mobile destination when the app is not installed |
+| `iosRedirectUrl`, `androidRedirectUrl` | `String?` | The link’s custom iOS and Android destinations for visitors without the app. `null` leaves that link-level override unset |
+| `redirectUrl` | `String?` | Deprecated. `null` from servers that return per-platform URLs. Older servers may return the shared URL |
 | `fallbackUrl` | `String?` | Desktop destination |
 | `label`, `campaign`, `adgroup`, `creative` | `String?` | Tracking defaults for every click |
 | `referrerCustomerId` | `String?` | On a referral link, the customer it belongs to |
@@ -183,7 +184,8 @@ One routing rule of a link (`AdtoLink.routingRules`). A tap that meets the rule'
 | `languages` | `List<String>?` | Primary language tags, lower case, e.g. `de` |
 | `percent` | `int?` | An A/B share of visitors, 1 to 100; shares stack in rule order |
 | `startsAt`, `endsAt` | `DateTime?` | Scheduled routing: the rule holds from `startsAt` until `endsAt` |
-| `target`, `redirectUrl`, `fallbackUrl` | `String?` | The link's destinations this rule replaces |
+| `target`, `iosRedirectUrl`, `androidRedirectUrl`, `fallbackUrl` | `String?` | The link's destinations this rule replaces; a rule that sets one platform's URL leaves the other on the link's own |
+| `redirectUrl` | `String?` | Deprecated. `null` from servers that return per-platform URLs. Older servers may return the shared URL |
 | `iosDeepLinkPath`, `androidDeepLinkPath` | `String?` | The in-app routes this rule replaces |
 
 ### AdtoLinkPage
