@@ -116,17 +116,23 @@ void main() {
   );
 
   test('countedAs says what the install counts as in the reports', () {
-    // A reinstall after a long absence counts as a new install.
-    final r = AdtoAppInstallResponse.fromJson({
-      'matched': false,
-      'type': 'organic',
-      'is_reinstall': true,
-      'counted_as': 'install',
-      'install_state': 'install',
-    });
-    expect(r.isReinstall, isTrue);
-    expect(r.countedAs, 'install');
-    expect(AdtoAppInstallResponse.fromJson(r.toJson()).countedAs, 'install');
+    AdtoAppInstallResponse read(String countedAs) =>
+        AdtoAppInstallResponse.fromJson({
+          'matched': false,
+          'type': 'organic',
+          'is_reinstall': countedAs != 'update',
+          'counted_as': countedAs,
+          'install_state': countedAs,
+        });
+    for (final value in ['install', 'reinstall', 'update']) {
+      final r = read(value);
+      expect(r.countedAs, value);
+      // No field lost on the way back out.
+      expect(AdtoAppInstallResponse.fromJson(r.toJson()).countedAs, value);
+    }
+    // A reinstall after a long absence counts as a new install, while the
+    // device still had the app before.
+    expect(read('install').isReinstall, isTrue);
     // A server that does not send the field yet.
     expect(
       AdtoAppInstallResponse.fromJson({
