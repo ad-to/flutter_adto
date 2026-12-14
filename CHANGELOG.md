@@ -14,8 +14,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   On create, omitting a platform URL leaves its link-level override unset unless `redirectUrl`
   supplies it. On update, omission keeps the saved URL unless the shorthand supplies it, and
   `''` clears it. A matching rule can provide its own URL, with unset fields using the link's
-  values. Needs the AdTo server release that adds the two fields.
-- Custom implementations of `FlutterAdto`, including test fakes, must add `iosRedirectUrl` and `androidRedirectUrl` to `createLink` and `updateLink`.
+  values. Needs the AdTo server release that adds the two fields, live since 14 December 2026.
+- Custom implementations of `FlutterAdto`, including test fakes, must add `iosRedirectUrl` and
+  `androidRedirectUrl` to `createLink` and `updateLink`.
+
+### Deprecated
+
+- **`redirectUrl`**, the one URL both platforms shared. As a `createLink` or `updateLink`
+  argument it still sends `redirect_url`, which the server reads as both platforms' URL (a
+  platform given its own URL in the same call keeps it). `AdtoLink.redirectUrl` and
+  `AdtoRoutingRule.redirectUrl` are always `null` from that server release on; read the two new
+  fields. It goes in the next major version.
+
+## [1.3.0] - 2026-12-11
+
+### Added
+
 - **`AdtoAppInstallResponse.network`** says which ad network has the install: Apple Ads (from
   the AdServices token) or Meta (from the Play install referrer, once the app's key is saved on
   AdTo). `touch` (`AdtoAdNetworkTouch`) names the campaign, ad group and ad with their ids, the
@@ -29,14 +43,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   cause's text can include the request URL.
 - When `getAttributionData()` fails before the server answers, the result is unknown, not
   organic. Try again later.
-
-### Deprecated
-
-- **`redirectUrl`**, the one URL both platforms shared. As a `createLink` or `updateLink`
-  argument it still sends `redirect_url`, which the server reads as both platforms' URL (a
-  platform given its own URL in the same call keeps it). `AdtoLink.redirectUrl` and
-  `AdtoRoutingRule.redirectUrl` are always `null` from that server release on; read the two new
-  fields. It goes in the next major version.
 
 ### Fixed
 
