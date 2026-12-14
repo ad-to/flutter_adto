@@ -1,3 +1,5 @@
+include: package:lints/core.yaml
+
 # Since Flutter 3.50, `flutter pub get` on macOS copies this plugin into
 # build/ios/SourcePackages for Swift Package Manager, and `flutter analyze`
 # would report every file again from that copy.

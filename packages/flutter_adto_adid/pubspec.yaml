@@ -19,9 +19,9 @@ dependencies:
   flutter_adto: ^1.0.0
 
 dev_dependencies:
-  flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter
+  lints: ^6.0.0
 
 # The only package that links AdSupport and AppTrackingTransparency
 # (iOS) and Play services ads-identifier with the AD_ID permission (Android).
