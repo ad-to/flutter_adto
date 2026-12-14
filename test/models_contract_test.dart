@@ -117,6 +117,24 @@ void main() {
     expect(rules[0].redirectUrl, isNull);
   });
 
+  test(
+    'a link from an older server parses its shared URL, the two new ones null',
+    () {
+      final link = AdtoLink.fromJson({
+        'id': 'l5',
+        'slug': 'sale',
+        'target': null,
+        'url': 'https://acme.adto.app/sale',
+        'click_count': 0,
+        'created_at': '2026-10-12T10:00:00Z',
+        'redirect_url': 'https://example.com/m',
+      });
+      expect(link.redirectUrl, 'https://example.com/m');
+      expect(link.iosRedirectUrl, isNull);
+      expect(link.androidRedirectUrl, isNull);
+    },
+  );
+
   test('resolution parses a null target and exposes the deep-link paths', () {
     final r = AdtoLinkResolution.fromJson({
       'id': 'l1',
