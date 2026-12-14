@@ -5,12 +5,22 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.4.1] - 2026-12-14
 
 ### Fixed
 
-- Fixed documentation comments and code style issues reported by pub.dev's
-  static analysis. No behaviour change.
+- **pub.dev's static analysis passes again.** Doc comments that pub.dev read as HTML, and
+  `if`, `for` and `while` bodies without braces, are fixed. No API or behaviour change.
+
+### Changed
+
+- **CI runs the lints pub.dev checks.** `analysis_options.yaml` includes `package:lints/core.yaml`
+  instead of `flutter_lints`, so a lint pub.dev would report fails the build first.
+
+### Added
+
+- An example for `flutter_adto_adid` that shows how to use the advertising ID provider with
+  flutter_adto.
 
 ## [1.4.0] - 2026-12-14
 
