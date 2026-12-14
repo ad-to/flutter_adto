@@ -693,7 +693,7 @@ void main() {
         expect(DateTime.parse(e['open_at'] as String).isUtc, isTrue);
       }
       expect(events[0]['session_id'], events[1]['session_id']);
-      expect(await SdkStateStore().lastOpen?.slug, 'spring');
+      expect(SdkStateStore().lastOpen?.slug, 'spring');
     },
   );
 

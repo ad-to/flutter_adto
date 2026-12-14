@@ -33,9 +33,9 @@ dependencies:
   rxdart: ">=0.27.0 <0.29.0"
 
 dev_dependencies:
-  flutter_lints: ^6.0.0
   flutter_test:
     sdk: flutter
+  lints: ^6.0.0
 
 # The platform channel is implemented natively (device id, carrier, the
 # install-referrer readers, backup-excluded storage, pasteboard, launch

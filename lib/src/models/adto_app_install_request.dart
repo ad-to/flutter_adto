@@ -250,8 +250,9 @@ class AdtoAppInstallRequest {
 
     if (deviceId != null) json['device_id'] = deviceId;
     if (deviceModel != null) json['device_model'] = deviceModel;
-    if (deviceManufacturer != null)
+    if (deviceManufacturer != null) {
       json['device_manufacturer'] = deviceManufacturer;
+    }
     if (deviceKind != null) json['device_kind'] = deviceKind;
     if (cpuType != null) json['cpu_type'] = cpuType;
     if (osBuild != null) json['os_build'] = osBuild;
@@ -276,8 +277,9 @@ class AdtoAppInstallRequest {
     if (webUserAgent != null) json['web_user_agent'] = webUserAgent;
     if (metaReferrer != null) json['meta_referrer'] = metaReferrer;
     if (metaReferrerTs != null) json['meta_referrer_ts'] = metaReferrerTs;
-    if (metaReferrerIsCt != null)
+    if (metaReferrerIsCt != null) {
       json['meta_referrer_is_ct'] = metaReferrerIsCt;
+    }
     if (clipboardUrl != null) json['clipboard_url'] = clipboardUrl;
 
     if (installAttemptId != null) json['install_attempt_id'] = installAttemptId;
@@ -289,13 +291,16 @@ class AdtoAppInstallRequest {
     if (referrerStatus != null) json['referrer_status'] = referrerStatus;
     if (referrerAttempts != null) json['referrer_attempts'] = referrerAttempts;
     if (referrerWaitMs != null) json['referrer_wait_ms'] = referrerWaitMs;
-    if (referrerClickServerTs != null)
+    if (referrerClickServerTs != null) {
       json['referrer_click_server_ts'] = referrerClickServerTs;
-    if (installBeginServerTs != null)
+    }
+    if (installBeginServerTs != null) {
       json['install_begin_server_ts'] = installBeginServerTs;
+    }
     if (installVersion != null) json['install_version'] = installVersion;
-    if (googlePlayInstant != null)
+    if (googlePlayInstant != null) {
       json['google_play_instant'] = googlePlayInstant;
+    }
     if (referrerStore != null) json['referrer_store'] = referrerStore;
     if (installState != null) json['install_state'] = installState;
     if (firstInstallTs != null) json['first_install_ts'] = firstInstallTs;

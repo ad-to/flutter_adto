@@ -20,7 +20,7 @@ class AdtoAppInstallResponse {
   final String? referrerSource;
 
   /// Deterministic fraud-rule hits on this install, e.g.
-  /// ['emulator', 'impossible_speed', 'stale_clipboard']. Empty when clean. With the app's
+  /// `['emulator', 'impossible_speed', 'stale_clipboard']`. Empty when clean. With the app's
   /// strict fraud mode on, a non-empty list also means matched == false.
   final List<String> fraudFlags;
 

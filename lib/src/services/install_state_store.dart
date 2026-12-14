@@ -152,8 +152,9 @@ class InstallState {
     );
     final id = json['install_attempt_id'];
     final createdAt = DateTime.tryParse(json['created_at'] as String? ?? '');
-    if (status == null || id is! String || id.isEmpty || createdAt == null)
+    if (status == null || id is! String || id.isEmpty || createdAt == null) {
       return null;
+    }
     DateTime? date(String key) => DateTime.tryParse(json[key] as String? ?? '');
     return InstallState(
       status: status,

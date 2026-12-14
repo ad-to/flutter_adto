@@ -228,7 +228,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// intent's referrer package.
   bool _launchedFromHistory = false;
 
-  /// Product User-Agent for SDK API calls: "AdtoSDK/<version> (android)".
+  /// Product User-Agent for SDK API calls: "`AdtoSDK/<version> (android)`".
   /// A bare platform name was sent before; the product token makes SDK
   /// traffic identifiable server-side without fingerprinting headers.
   String get _sdkUserAgent =>
@@ -1961,8 +1961,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
         last = e;
         final decision = installRetryDecision(e.statusCode);
         if (decision != RetryDecision.retryNow ||
-            attempt == _installPostAttempts)
+            attempt == _installPostAttempts) {
           rethrow;
+        }
         final retryAfterMs = e.details?['retry_after_ms'];
         final retryAfter =
             retryAfterMs is int ? Duration(milliseconds: retryAfterMs) : null;
@@ -2051,8 +2052,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
       });
       // 200 or 404: the question is settled either way.
       await _installState.markReferrerClaimed(referrer.status);
-      if (verdict == null)
+      if (verdict == null) {
         _log('Install claim: unknown install, referrer retries stopped');
+      }
     } catch (e) {
       _log('Late referrer claim failed, will retry next launch: $e');
     }
@@ -2661,16 +2663,16 @@ typedef _PastedLink = ({String url, int? mark});
 /// Parses an AdTo link URL into {username, slug}.
 ///
 /// Supported forms (public so it is unit-testable):
-///  - https://<username>.<linkRoot>/<slug>       production subdomain mode
+///  - `https://<username>.<linkRoot>/<slug>`       production subdomain mode
 ///    (linkRoot defaults to the API host; set `linkRootDomain` when links
 ///    live on a different root than the API, e.g. API `app.example.com`
 ///    with links `{username}.example.com`)
-///  - <baseHost>/r/<username>/<slug>             path mode
-///  - https://localhost:3000?user=<u>/<s>        development query mode
-///  - <scheme>://<anything>?…adto_l=<u>/<s>        custom scheme: every scheme
+///  - `<baseHost>/r/<username>/<slug>`             path mode
+///  - `https://localhost:3000?user=<u>/<s>`        development query mode
+///  - `<scheme>://<anything>?…adto_l=<u>/<s>`        custom scheme: every scheme
 ///    URI the server builds names its link in adto_l, because with a deep-link
 ///    path the host and path are the app's own route (myapp://products/42)
-///  - adto://<username>/<slug>                 development scheme, untagged
+///  - `adto://<username>/<slug>`                 development scheme, untagged
 Map<String, String>? parseAdtoUrl(
   Uri uri,
   String baseUrl, {
