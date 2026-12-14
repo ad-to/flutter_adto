@@ -80,6 +80,12 @@ class AdtoAppInstallResponse {
   /// Client classification echoed back: 'install' | 'reinstall' | 'update'.
   final String? installState;
 
+  /// What the install counts as in AdTo's reports: 'install' | 'reinstall'
+  /// | 'update'. A reinstall after a long absence (the periods are set per
+  /// app on AdTo) counts as a new install: this reads 'install' while
+  /// [isReinstall] stays true. Null from a server that does not send it.
+  final String? countedAs;
+
   /// Late-claim outcome (only on claim responses): 'upgraded' | 'unchanged'
   /// | 'rejected', with [claimReason] ('click_reuse', 'click_not_found',
   /// 'no_signal', 'already_deterministic', 'stale_click').
@@ -122,6 +128,7 @@ class AdtoAppInstallResponse {
     this.replayed = false,
     this.isReinstall = false,
     this.installState,
+    this.countedAs,
     this.claim,
     this.claimReason,
     this.appleSearchAds,
@@ -176,6 +183,7 @@ class AdtoAppInstallResponse {
       replayed: json['replayed'] == true,
       isReinstall: json['is_reinstall'] == true,
       installState: json['install_state'] as String?,
+      countedAs: json['counted_as'] as String?,
       claim: json['claim'] as String?,
       claimReason: json['claim_reason'] as String?,
       appleSearchAds:
@@ -213,6 +221,7 @@ class AdtoAppInstallResponse {
       if (replayed) 'replayed': true,
       if (isReinstall) 'is_reinstall': true,
       if (installState != null) 'install_state': installState,
+      if (countedAs != null) 'counted_as': countedAs,
       if (claim != null) 'claim': claim,
       if (claimReason != null) 'claim_reason': claimReason,
       if (appleSearchAds != null) 'apple_search_ads': appleSearchAds!.toJson(),

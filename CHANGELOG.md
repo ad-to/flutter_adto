@@ -17,6 +17,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   values. Needs the AdTo server release that adds the two fields, live since 14 December 2026.
 - Custom implementations of `FlutterAdto`, including test fakes, must add `iosRedirectUrl` and
   `androidRedirectUrl` to `createLink` and `updateLink`.
+- **`AdtoAppInstallResponse.countedAs`** says what the install counts as in AdTo's reports:
+  `'install'`, `'reinstall'` or `'update'`. A reinstall after a long absence (the periods are
+  set per app on AdTo) counts as a new install: `countedAs` reads `'install'` while
+  `isReinstall` stays `true`.
 
 ### Deprecated
 
