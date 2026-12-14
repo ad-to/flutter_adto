@@ -772,6 +772,105 @@ void main() {
     },
   );
 
+  group('the URL without the app per platform', () {
+    Future<Map<String, dynamic>> sent(String method) async {
+      await h.settle();
+      final r = h.requests.lastWhere(
+        (r) => r.method == method && r.url.path.startsWith('/api/v1/links'),
+      );
+      return jsonDecode(r.body) as Map<String, dynamic>;
+    }
+
+    setUp(() {
+      // The server's answer, with a URL set on each platform.
+      final link =
+          jsonDecode(File('test/fixtures/wire/link.json').readAsStringSync())
+              as Map<String, dynamic>;
+      link['ios_redirect_url'] = 'https://example.com/ios';
+      link['android_redirect_url'] = 'https://example.com/android';
+      h.answer = (r) async {
+        if (!r.url.path.startsWith('/api/v1/links')) return null;
+        return http.Response(
+          jsonEncode(link),
+          r.method == 'POST' ? 201 : 200,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+    });
+
+    test('createLink and updateLink send each one the app sets', () async {
+      await FlutterAdto().initialize(config);
+      final created = await FlutterAdto().createLink(
+        slug: 'spring',
+        iosRedirectUrl: 'https://example.com/ios',
+        androidRedirectUrl: 'https://example.com/android',
+      );
+      expect(created.iosRedirectUrl, 'https://example.com/ios');
+      expect(created.androidRedirectUrl, 'https://example.com/android');
+      expect(await sent('POST'), {
+        'slug': 'spring',
+        'ios_redirect_url': 'https://example.com/ios',
+        'android_redirect_url': 'https://example.com/android',
+      });
+      await FlutterAdto().updateLink('spring', androidRedirectUrl: '');
+      expect(await sent('PUT'), {'android_redirect_url': ''});
+    });
+
+    test('neither is sent when the app sets none', () async {
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().createLink(slug: 'spring', target: 'https://x.io');
+      final create = await sent('POST');
+      await FlutterAdto().updateLink('spring', campaign: 'c2');
+      final update = await sent('PUT');
+      for (final body in [create, update]) {
+        expect(body.containsKey('ios_redirect_url'), isFalse);
+        expect(body.containsKey('android_redirect_url'), isFalse);
+        expect(body.containsKey('redirect_url'), isFalse);
+      }
+    });
+
+    test('the deprecated redirectUrl still sends redirect_url', () async {
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().createLink(
+        slug: 'spring',
+        redirectUrl: 'https://example.com/m',
+      );
+      expect(await sent('POST'), {
+        'slug': 'spring',
+        'redirect_url': 'https://example.com/m',
+      });
+      await FlutterAdto().updateLink(
+        'spring',
+        redirectUrl: 'https://example.com/m',
+        iosRedirectUrl: 'https://example.com/ios',
+      );
+      expect(await sent('PUT'), {
+        'ios_redirect_url': 'https://example.com/ios',
+        'redirect_url': 'https://example.com/m',
+      });
+    });
+
+    test(
+      'redirectUrl beside a platform URL, or empty, goes out as sent',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().createLink(
+          slug: 'spring',
+          redirectUrl: 'https://example.com/m',
+          androidRedirectUrl: 'https://example.com/android',
+        );
+        expect(await sent('POST'), {
+          'slug': 'spring',
+          'android_redirect_url': 'https://example.com/android',
+          'redirect_url': 'https://example.com/m',
+        });
+        // The server clears each platform the call leaves out.
+        await FlutterAdto().updateLink('spring', redirectUrl: '');
+        expect(await sent('PUT'), {'redirect_url': ''});
+      },
+    );
+  });
+
   test('createReferralLink accepts the existing link (200)', () async {
     h.responses['/api/v1/referral-links'] =
         File('test/fixtures/wire/link.json').readAsStringSync();
