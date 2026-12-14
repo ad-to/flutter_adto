@@ -763,6 +763,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -779,6 +781,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (iosDeepLinkPath != null) 'ios_deep_link_path': iosDeepLinkPath,
     if (androidDeepLinkPath != null)
       'android_deep_link_path': androidDeepLinkPath,
+    if (iosRedirectUrl != null) 'ios_redirect_url': iosRedirectUrl,
+    if (androidRedirectUrl != null) 'android_redirect_url': androidRedirectUrl,
+    // Deprecated: the server reads it as both platforms' URL, except a
+    // platform set on its own in the same body.
     if (redirectUrl != null) 'redirect_url': redirectUrl,
     if (fallbackUrl != null) 'fallback_url': fallbackUrl,
     if (ogTitle != null) 'og_title': ogTitle,
@@ -798,6 +804,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -819,6 +830,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
           appId: appId,
           iosDeepLinkPath: iosDeepLinkPath,
           androidDeepLinkPath: androidDeepLinkPath,
+          iosRedirectUrl: iosRedirectUrl,
+          androidRedirectUrl: androidRedirectUrl,
           redirectUrl: redirectUrl,
           fallbackUrl: fallbackUrl,
           ogTitle: ogTitle,
@@ -980,6 +993,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     Map<String, dynamic>? metadata,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -998,6 +1016,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
         metadata: metadata,
         iosDeepLinkPath: iosDeepLinkPath,
         androidDeepLinkPath: androidDeepLinkPath,
+        iosRedirectUrl: iosRedirectUrl,
+        androidRedirectUrl: androidRedirectUrl,
         redirectUrl: redirectUrl,
         fallbackUrl: fallbackUrl,
         ogTitle: ogTitle,

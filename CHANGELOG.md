@@ -5,6 +5,27 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **A URL per platform for phones without the app.** `createLink` and `updateLink` take
+  `iosRedirectUrl` and `androidRedirectUrl`, and `AdtoLink` and `AdtoRoutingRule` read them.
+  On create, omitting a platform URL leaves its link-level override unset unless `redirectUrl`
+  supplies it. On update, omission keeps the saved URL unless the shorthand supplies it, and
+  `''` clears it. A matching rule can provide its own URL, with unset fields using the link's
+  values. Needs the AdTo server release that adds the two fields, live since 14 December 2026.
+- Custom implementations of `FlutterAdto`, including test fakes, must add `iosRedirectUrl` and
+  `androidRedirectUrl` to `createLink` and `updateLink`.
+
+### Deprecated
+
+- **`redirectUrl`**, the one URL both platforms shared. As a `createLink` or `updateLink`
+  argument it still sends `redirect_url`, which the server reads as both platforms' URL (a
+  platform given its own URL in the same call keeps it). `AdtoLink.redirectUrl` and
+  `AdtoRoutingRule.redirectUrl` are always `null` from that server release on; read the two new
+  fields. It goes in the next major version.
+
 ## [1.3.0] - 2026-12-11
 
 ### Added
