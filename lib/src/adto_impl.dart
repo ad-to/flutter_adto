@@ -15,6 +15,7 @@ import 'services/device_hardware_service.dart';
 import 'services/device_identity_service.dart';
 import 'services/device_service.dart';
 import 'services/device_settings_service.dart';
+import 'services/event_metadata.dart';
 import 'services/event_queue_service.dart';
 import 'services/identifier_channel.dart';
 import 'services/install_classifier.dart';
@@ -2463,6 +2464,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
     AdtoTransactionType transactionType = AdtoTransactionType.purchase,
     Map<String, dynamic>? metadata,
   }) async {
+    _ensureInitialized();
+    // NaN or infinity (a failed parse of a store price) is no amount:
+    // sending it would fail the whole event, and 0 would be a wrong one.
+    if (!revenue.isFinite) {
+      _log('trackConversion: revenue $revenue is not a number, not tracked');
+      return;
+    }
     await _enqueueEvent({
       'type': 'conversion',
       'event_name':
@@ -2481,7 +2489,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (quantity != null) 'quantity': quantity,
       if (appStoreJws != null) 'app_store_jws': appStoreJws,
       'transaction_type': transactionType.wire,
-      if (metadata != null) 'metadata': metadata,
+      if (metadata != null) 'metadata': jsonSafeMetadata(metadata),
     });
   }
 
@@ -2493,7 +2501,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     await _enqueueEvent({
       'type': 'custom',
       'event_name': eventName,
-      if (data != null) 'metadata': data,
+      if (data != null) 'metadata': jsonSafeMetadata(data),
     });
   }
 

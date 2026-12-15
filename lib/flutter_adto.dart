@@ -196,6 +196,10 @@ abstract interface class FlutterAdto {
   /// `verificationData.serverVerificationData`): the server verifies Apple's
   /// signature and takes the transaction id, price and currency from it, so
   /// the purchase counts as store-verified.
+  ///
+  /// A [revenue] that is NaN or infinite is no amount: nothing is tracked
+  /// (a debug log says why). [metadata] is made JSON-safe as in
+  /// [trackEvent].
   Future<void> trackConversion({
     required double revenue,
     String? currency,
@@ -212,6 +216,11 @@ abstract interface class FlutterAdto {
   });
 
   /// Track a custom event.
+  ///
+  /// [data] is sent as JSON: a `DateTime` as its ISO-8601 UTC string, an
+  /// enum as its name, an object with `toJson()` as what that returns. NaN
+  /// and infinite numbers and any other object are left out (null inside a
+  /// list), so a value JSON cannot carry never throws or loses the event.
   Future<void> trackEvent(String eventName, {Map<String, dynamic>? data});
 
   /// Report a screen the app showed: the dashboard lists the screens

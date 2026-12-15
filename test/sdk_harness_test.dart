@@ -740,6 +740,39 @@ void main() {
     });
   });
 
+  group('values JSON cannot carry', () {
+    test(
+      'a revenue that is NaN or infinite tracks nothing and throws nothing',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().trackConversion(revenue: double.nan);
+        await FlutterAdto().trackConversion(revenue: double.infinity);
+        expect(EventQueueService().pendingCount, 0);
+      },
+    );
+
+    test('a DateTime in the data is sent as its UTC time', () async {
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().trackEvent(
+        'booked',
+        data: {'at': DateTime.utc(2026, 12, 15, 9), 'bad': double.nan},
+      );
+      await FlutterAdto().trackConversion(
+        revenue: 9.99,
+        metadata: {'at': DateTime.utc(2026, 12, 15, 9)},
+      );
+      await FlutterAdto().flush();
+      final sent = [
+        for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+          for (final e in (jsonDecode(r.body)['events'] as List)) e as Map,
+      ];
+      expect(sent.map((e) => e['metadata']), [
+        {'at': '2026-12-15T09:00:00.000Z'},
+        {'at': '2026-12-15T09:00:00.000Z'},
+      ]);
+    });
+  });
+
   test('a StoreKit 2 transaction rides as app_store_jws', () async {
     await FlutterAdto().initialize(config);
     await FlutterAdto().trackConversion(

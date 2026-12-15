@@ -24,6 +24,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and events tracked at the same time could overwrite each other. It is now written to a
   temporary file that replaces it in one step, one write at a time. The file's format is
   unchanged.
+- **A value JSON cannot carry no longer throws from `trackEvent` or `trackConversion`.** A
+  `DateTime` in `data` or `metadata` threw `JsonUnsupportedObjectError` into the app and the
+  event was lost. It is now sent as its ISO-8601 UTC string, an enum as its name and an object
+  with `toJson()` as what that returns; NaN, infinite numbers and other objects are left out.
+  A `revenue` that is NaN or infinite tracks nothing (a debug log says why).
 
 ## [1.4.1] - 2026-12-14
 
