@@ -19,6 +19,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   calling it, as the README says.
 - **A link that arrives while `initialize()` runs is no longer lost.** The SDK listens for links
   from the start of `initialize()` and handles them right after the cold-start link.
+- **The event queue survives the app being killed while it is saved.** The queue file was
+  emptied and written again on every event, so a kill at that moment lost every queued event,
+  and events tracked at the same time could overwrite each other. It is now written to a
+  temporary file that replaces it in one step, one write at a time. The file's format is
+  unchanged.
 
 ## [1.4.1] - 2026-12-14
 

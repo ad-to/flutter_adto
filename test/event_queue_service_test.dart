@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -274,4 +275,105 @@ void main() {
       expect(EventQueueService.eventTtl, const Duration(days: 7));
     });
   });
+
+  group('the queue file', () {
+    File queueFile() => File('${tempDir.path}/.adto_event_queue.jsonl');
+
+    Future<List<String>> reloaded() async {
+      await queue.resetForTest(
+        directoryProvider: () async => tempDir,
+        keepFile: true,
+      );
+      await queue.flush(); // no sender: loads the file, sends nothing
+      await queue.enqueue(ev('probe'));
+      final names = [
+        for (final line in await queueFile().readAsLines())
+          jsonDecode(line)['event_name'] as String,
+      ];
+      return names..remove('probe');
+    }
+
+    test(
+      'a write cut off mid-way leaves the queue that was on disk whole',
+      () async {
+        await queue.enqueue(ev('a'));
+        await queue.enqueue(ev('b'));
+        // The process dies after the first line of the next write.
+        queue.debugAfterFirstLine = () => throw StateError('killed');
+        await queue.enqueue(ev('c'));
+        expect(await reloaded(), ['a', 'b']);
+      },
+    );
+
+    test('concurrent enqueues all reach the file, in order', () async {
+      await Future.wait([
+        for (var i = 0; i < 30; i++) queue.enqueue(ev('e$i')),
+      ]);
+      final lines = await queueFile().readAsLines();
+      expect(lines.map((l) => jsonDecode(l)['event_name']), [
+        for (var i = 0; i < 30; i++) 'e$i',
+      ]);
+      expect(File('${queueFile().path}.tmp').existsSync(), isFalse);
+    });
+  });
+
+  group('clear', () {
+    test('discards the queue in memory and on disk', () async {
+      await queue.enqueue(ev('a'));
+      await queue.clear();
+      expect(queue.pendingCount, 0);
+      final file = File('${tempDir.path}/.adto_event_queue.jsonl');
+      expect(await file.readAsLines(), isEmpty);
+    });
+
+    test('discards what an earlier launch left, unread', () async {
+      await queue.enqueue(ev('earlier'));
+      await queue.resetForTest(
+        directoryProvider: () async => tempDir,
+        keepFile: true,
+      );
+      await queue.clear();
+      final sent = <List<Map<String, Object?>>>[];
+      queue.start(
+        sender: (batch) async {
+          sent.add(batch);
+          return EventSendOutcome.sent;
+        },
+      );
+      await queue.flush();
+      expect(sent, isEmpty);
+    });
+
+    test(
+      'a batch in flight when the queue is cleared does not remove newer events',
+      () async {
+        final answer = Completer<EventSendOutcome>();
+        await queue.resetForTest(
+          directoryProvider: () async => tempDir,
+          sender: (_) => answer.future,
+        );
+        await queue.enqueue(ev('old'));
+        final sending = queue.flush();
+        await Future<void>.delayed(Duration.zero);
+        await queue.clear();
+        await queue.enqueue(ev('new'));
+        answer.complete(EventSendOutcome.sent);
+        await sending;
+        expect(queue.pendingCount, 1);
+      },
+    );
+  });
+
+  test(
+    'an event that is not JSON is dropped and counted, never thrown',
+    () async {
+      await queue.enqueue({...ev('nan'), 'revenue': double.nan});
+      await queue.enqueue({
+        ...ev('object'),
+        'metadata': {'at': Object()},
+      });
+      expect(queue.pendingCount, 0);
+      expect(queue.droppedCount, 2);
+    },
+  );
 }
