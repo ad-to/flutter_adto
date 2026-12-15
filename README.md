@@ -208,8 +208,9 @@ await adto.initialize(AdtoConfig(apiKey: 'adto_pub_your_sdk_key', enabled: false
 await adto.setEnabled(true);
 ```
 
-While collection is off, the SDK sends nothing on its own: events wait on the phone, and
-the install is registered once the user agrees. Calls your app makes itself, such as
+While collection is off, the SDK sends nothing on its own and keeps no events: events you
+track are discarded, and turning collection off clears the ones already queued. The install is
+registered once the user agrees. Calls your app makes itself, such as
 `createLink()`, still go out.
 
 `enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved

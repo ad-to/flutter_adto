@@ -2269,6 +2269,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
         _eventQueue.start(sender: _postEventsBatch);
         // Any events queued by a previous launch flush on the next tick.
         unawaited(_eventQueue.flush());
+      } else {
+        // Collection is off: nothing is kept for later, including events
+        // an earlier version held on the device while it was off.
+        await _eventQueue.clear();
       }
       if (_config?.collectsDeviceTier == true && _sdkState.enabled) {
         unawaited(_sendDevicePing());
@@ -2404,10 +2408,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   /// Shared enqueue path: persist, and flush at the threshold. While
-  /// collection is off the queue is stopped, so events wait on the device
-  /// (up to the queue's 7-day limit) for setEnabled(true).
+  /// collection is off events are discarded, never kept for a later
+  /// setEnabled(true).
   Future<void> _enqueueEvent(Map<String, Object?> event) async {
     _ensureInitialized();
+    if (!_sdkState.enabled) {
+      _log('Collection off: ${event['type']} event discarded');
+      return;
+    }
     final customerId = _sdkState.customerId;
     final lastOpen = _sdkState.lastOpen;
     await _eventQueue.enqueue({
@@ -2560,12 +2568,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final was = _sdkState.enabled;
     await _sdkState.setEnabled(enabled);
     if (!enabled) {
-      // Stop sending; queued events stay on the device, held link
-      // reports are dropped (a later consent must not report them).
+      // Stop sending and discard what is queued; held link reports are
+      // dropped too (a later consent must not report them).
       _consentGeneration++;
       _parkedLinks.clear();
       _eventQueue.stop();
       _stopInstallRetries();
+      await _eventQueue.clear();
       return;
     }
     if (was) return;
