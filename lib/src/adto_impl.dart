@@ -59,8 +59,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// `FlutterAdto()` returns the new instance from then on.
   @visibleForTesting
   static FlutterAdtoImpl resetForTest({http.Client? httpClient}) {
-    // The replaced SDK must not retry an install into the next test.
+    // The replaced SDK must not retry an install into the next test, nor
+    // keep listening for links.
     _instance._stopInstallRetries();
+    unawaited(_instance._linkSubscription?.cancel());
     _instance._stopWatchingResume();
     installRetryWaits = _defaultInstallRetryWaits;
     installRetrySpacing = _defaultInstallRetrySpacing;
@@ -169,6 +171,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   bool _initialized = false;
   StreamSubscription<Uri>? _linkSubscription;
+
+  /// Links the stream delivered before the cold-start link was handled,
+  /// handled in order right after it; null once links are handled as
+  /// they arrive.
+  List<Uri>? _earlyLinks;
   StreamSubscription<String>? _pasteControlSubscription;
 
   /// In-flight or completed initialize() call. Assigned before the first
@@ -255,6 +262,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// connection: one request with DNS, connect and TLS measured about 2 s.
   static const Duration _settingsWait = Duration(milliseconds: 2500);
 
+  /// How long an incoming link waits for its resolution before it reaches
+  /// `onLinkClick` without one. The person who tapped it is looking at the
+  /// app's launch screen meanwhile. One small public GET on a cold
+  /// connection measured about 2 s (see [_settingsWait]); 4 s leaves room
+  /// for a slow network that answers, while a connection that never
+  /// answers (a captive portal, a dead proxy) costs 4 s, not the 30 s of
+  /// [_httpTimeout]. The app can still call `resolveLink` itself.
+  static const Duration _linkResolveTimeout = Duration(seconds: 4);
+
   /// Install POST: two in-process attempts, 15 s each (Branch 5.5 s × 3,
   /// Adjust 60 s with a persisted queue); a Retry-After longer than this
   /// defers to the next launch instead of blocking initialize().
@@ -331,6 +347,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   Future<void> _doInitialize(AdtoConfig config) async {
     _config = config;
+    // Listen before the first await: a link that arrives while the
+    // settings load must not be lost (a broadcast stream drops events
+    // nobody listens to). It waits until the cold-start link is handled.
+    _listenForLinks();
 
     try {
       // Persisted customer id / opt-out / install id must be in memory
@@ -376,6 +396,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // Allow the caller to retry a failed initialize()
       _initialized = false;
       _initFuture = null;
+      unawaited(_linkSubscription?.cancel());
+      _linkSubscription = null;
+      _earlyLinks = null;
       throw AdtoError.configError('Failed to initialize: $e');
     }
   }
@@ -384,11 +407,22 @@ final class FlutterAdtoImpl implements FlutterAdto {
   // Deep links
   // ============================================================
 
-  /// Set up app links for handling deep links
-  Future<void> _setupAppLinks() async {
-    // Listen to incoming links when app is already running
+  /// Subscribe to the links that open the running app. Until
+  /// [_setupAppLinks] has handled the cold-start link they are kept in
+  /// [_earlyLinks]; app_links also replays the launch link here, which the
+  /// deduper folds into the cold-start one.
+  void _listenForLinks() {
+    unawaited(_linkSubscription?.cancel());
+    _earlyLinks = <Uri>[];
     _linkSubscription = _appLinks.uriLinkStream.listen(
-      (uri) => _handleIncomingLink(uri, initial: false),
+      (uri) {
+        final early = _earlyLinks;
+        if (early != null) {
+          early.add(uri);
+          return;
+        }
+        _deliverLink(uri, initial: false);
+      },
       onError: (error) {
         final linkClick = AdtoLinkClick(
           originalUrl: 'unknown',
@@ -400,8 +434,23 @@ final class FlutterAdtoImpl implements FlutterAdto {
         _linkClickController.add(linkClick);
       },
     );
+  }
 
-    // Handle initial link if app was opened via a link
+  /// Handle a link without waiting for it: initialize() and the stream
+  /// never wait on a link's resolution.
+  void _deliverLink(Uri uri, {required bool initial}) {
+    unawaited(
+      _handleIncomingLink(uri, initial: initial).catchError((Object e) {
+        _log('Link not delivered: $e');
+      }),
+    );
+  }
+
+  /// Handle the cold-start link, then the links that arrived meanwhile.
+  /// Returns once each has started (its click and open are under way); it
+  /// does not wait for any link to be resolved, so initialize() doesn't
+  /// either.
+  Future<void> _setupAppLinks() async {
     try {
       if (Platform.isAndroid) {
         // Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY guard: a task
@@ -416,12 +465,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
           // Consume it so a later getInitialLink() call cannot replay it.
           _linkDeduper.shouldProcess(initialUri.toString(), initial: true);
           _log('Initial link ignored: launched from history');
-          return;
+        } else {
+          // Handled first, so the stream's replay of the same URL folds
+          // into it.
+          _deliverLink(initialUri, initial: true);
         }
-        await _handleIncomingLink(initialUri, initial: true);
       }
     } catch (e) {
       _log('No initial link found: $e');
+    } finally {
+      final early = _earlyLinks ?? const <Uri>[];
+      _earlyLinks = null;
+      for (final uri in early) {
+        _deliverLink(uri, initial: false);
+      }
     }
   }
 
@@ -594,7 +651,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
           'the account of a custom-domain link is not known yet',
         );
       }
-      linkResolution = await resolveLink(username, slug);
+      linkResolution = await _resolveLink(
+        username,
+        slug,
+        timeout: _linkResolveTimeout,
+      );
       _log(
         'Link resolved: ${linkResolution.type} link targeting ${linkResolution.target}',
       );
@@ -1138,11 +1199,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   @override
-  Future<AdtoLinkResolution> resolveLink(String username, String slug) async {
+  Future<AdtoLinkResolution> resolveLink(String username, String slug) =>
+      _resolveLink(username, slug);
+
+  Future<AdtoLinkResolution> _resolveLink(
+    String username,
+    String slug, {
+    Duration timeout = _httpTimeout,
+  }) async {
     final json = await _api(
       'GET',
       '/api/v1/resolve/${Uri.encodeComponent(username)}/${Uri.encodeComponent(slug)}',
       auth: false,
+      timeout: timeout,
       failure: 'Failed to resolve link',
     );
     return AdtoLinkResolution.fromJson(json as Map<String, dynamic>);

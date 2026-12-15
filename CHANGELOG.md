@@ -5,6 +5,21 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A link that opens the app is counted once.** app_links replays the launch link on its
+  stream as soon as the SDK listens, so a cold start through a link logged two clicks and two
+  app opens and `onLinkClick` emitted twice. The replay now folds into the cold-start link.
+- **`initialize()` no longer waits for the cold-start link to be resolved,** and an incoming
+  link waits at most 4 seconds for its resolution instead of 30 before it reaches
+  `onLinkClick` without `linkResolution`. The click and the open are still reported at once.
+  `onLinkClick` may now emit the cold-start link after `initialize()` returns; listen before
+  calling it, as the README says.
+- **A link that arrives while `initialize()` runs is no longer lost.** The SDK listens for links
+  from the start of `initialize()` and handles them right after the cold-start link.
+
 ## [1.4.1] - 2026-12-14
 
 ### Fixed

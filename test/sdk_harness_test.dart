@@ -28,6 +28,24 @@ class Harness {
   late Directory dir;
   String? initialLink;
 
+  /// Replay [initialLink] on the link stream as soon as the SDK listens, as
+  /// app_links 7 does on both platforms (it holds the launch link until
+  /// Dart first listens).
+  bool replayInitialLinkOnListen = false;
+
+  /// When set, getInitialLink answers only once this completes.
+  Completer<void>? initialLinkHold;
+
+  /// Whether the SDK listens to the link stream.
+  bool get listeningToLinks => _linkSink != null;
+  MockStreamHandlerEventSink? _linkSink;
+
+  /// Deliver [url] on the link stream, as app_links does for a link that
+  /// opens the running app. Lost while the SDK does not listen yet, as
+  /// with app_links before 7.2.2 (it kept only the launch link until Dart
+  /// listened) or when the host app listened first.
+  void emitLink(String url) => _linkSink?.success(url);
+
   /// What the native getDeviceId answers (null: nothing).
   String? deviceId;
 
@@ -106,11 +124,22 @@ class Harness {
     });
     messenger.setMockMethodCallHandler(
       const MethodChannel('com.llfbandit.app_links/messages'),
-      (call) async => call.method == 'getInitialLink' ? initialLink : null,
+      (call) async {
+        if (call.method != 'getInitialLink') return null;
+        await initialLinkHold?.future;
+        return initialLink;
+      },
     );
     messenger.setMockStreamHandler(
       const EventChannel('com.llfbandit.app_links/events'),
-      MockStreamHandler.inline(onListen: (_, _) {}),
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          _linkSink = sink;
+          final launch = initialLink;
+          if (replayInitialLinkOnListen && launch != null) sink.success(launch);
+        },
+        onCancel: (_) => _linkSink = null,
+      ),
     );
     messenger.setMockMethodCallHandler(
       const MethodChannel('dev.fluttercommunity.plus/connectivity'),
@@ -146,6 +175,10 @@ class Harness {
       return http.Response('{"ok":true}', 200, headers: json);
     });
     FlutterAdtoImpl.resetForTest(httpClient: _client);
+    // The replaced SDK stops listening for links; let that finish before
+    // the next one listens (app_links forgets a subscription made while
+    // its cancel is under way).
+    await pumpEventQueue();
   }
 
   late http.Client _client;
@@ -169,6 +202,10 @@ class Harness {
     SdkConfigStore().resetForTest(directoryProvider: provider);
     DeviceIdentityService().resetForTest();
     FlutterAdtoImpl.resetForTest(httpClient: _client);
+    // The replaced SDK stops listening for links; let that finish before
+    // the next one listens (app_links forgets a subscription made while
+    // its cancel is under way).
+    await pumpEventQueue();
     requests.clear();
   }
 
@@ -241,6 +278,128 @@ void main() {
     await h.settle();
     expect(h.paths, contains('POST /api/v1/clicks'));
     expect(h.paths, contains('POST /api/v1/app-opens'));
+  });
+
+  group('the launch link replayed on the stream', () {
+    const launch = 'https://demo.adto.app/spring';
+
+    int count(String path) => h.paths.where((p) => p == path).length;
+
+    test(
+      'is one click, one open and one onLinkClick when the replay comes first',
+      () async {
+        h.initialLink = launch;
+        h.replayInitialLinkOnListen = true;
+        // getInitialLink answers after the stream's replay has arrived.
+        h.initialLinkHold = Completer<void>();
+        final emitted = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+        final init = FlutterAdto().initialize(config);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(h.listeningToLinks, isTrue);
+        h.initialLinkHold!.complete();
+        await init;
+        await h.settle();
+        await sub.cancel();
+
+        expect(count('POST /api/v1/clicks'), 1);
+        expect(count('POST /api/v1/app-opens'), 1);
+        expect(emitted, hasLength(1));
+        // The host's own getInitialLink() resolves to the same click.
+        expect(await FlutterAdto().getInitialLink(), same(emitted.single));
+        await h.settle();
+        expect(count('POST /api/v1/clicks'), 1);
+      },
+    );
+
+    test(
+      'is one click, one open and one onLinkClick when it comes at once',
+      () async {
+        h.initialLink = launch;
+        h.replayInitialLinkOnListen = true;
+        final emitted = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        await sub.cancel();
+
+        expect(count('POST /api/v1/clicks'), 1);
+        expect(count('POST /api/v1/app-opens'), 1);
+        expect(emitted, hasLength(1));
+      },
+    );
+  });
+
+  test(
+    'a link that arrives while the first launch loads its settings is delivered',
+    () async {
+      final settings = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/sdk-config') await settings.future;
+        return null;
+      };
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      final init = FlutterAdto().initialize(config);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      h.emitLink('https://demo.adto.app/summer');
+      settings.complete();
+      await init;
+      await h.settle();
+      await sub.cancel();
+
+      expect(emitted.map((c) => c.slug), ['summer']);
+      expect(h.paths, contains('POST /api/v1/clicks'));
+    },
+  );
+
+  group('a link whose resolution is slow', () {
+    test(
+      'does not hold initialize(); the click still reaches onLinkClick resolved',
+      () async {
+        h.initialLink = 'https://demo.adto.app/spring';
+        final resolve = Completer<void>();
+        h.answer = (request) async {
+          if (request.url.path.startsWith('/api/v1/resolve/')) {
+            await resolve.future;
+          }
+          return null;
+        };
+        final emitted = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+        final sw = Stopwatch()..start();
+        await FlutterAdto().initialize(config);
+        expect(sw.elapsed, lessThan(const Duration(seconds: 2)));
+        await h.settle();
+        // Reported at once; emitted with its resolution, as before.
+        expect(h.paths, contains('POST /api/v1/clicks'));
+        expect(emitted, isEmpty);
+        resolve.complete();
+        await h.settle();
+        await sub.cancel();
+        expect(emitted.single.linkResolution, isNotNull);
+      },
+    );
+
+    test('reaches onLinkClick without a resolution after 4 seconds', () async {
+      h.initialLink = 'https://demo.adto.app/spring';
+      h.answer = (request) async {
+        if (request.url.path.startsWith('/api/v1/resolve/')) {
+          await Completer<void>().future; // never answers
+        }
+        return null;
+      };
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      await FlutterAdto().initialize(config);
+      await Future<void>.delayed(const Duration(milliseconds: 3500));
+      expect(emitted, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 1000));
+      await sub.cancel();
+      expect(emitted.single.slug, 'spring');
+      expect(emitted.single.linkResolution, isNull);
+      expect(emitted.single.error, isNull);
+    }, timeout: const Timeout(Duration(seconds: 30)));
   });
 
   test(

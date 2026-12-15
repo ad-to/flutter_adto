@@ -98,6 +98,47 @@ void main() {
       },
     );
 
+    test(
+      'the launch link the stream replayed first is not processed again by getInitialLink',
+      () {
+        final d = LinkDeduper(window: const Duration(seconds: 10));
+        final t0 = DateTime(2026, 12, 15, 12);
+        const url = 'https://demo.adto.app/welcome';
+        // app_links replays the launch link on the stream as Dart listens,
+        // before getInitialLink answers with the same URL.
+        expect(d.shouldProcess(url, initial: false, now: t0), isTrue);
+        expect(
+          d.shouldProcess(
+            url,
+            initial: true,
+            now: t0.add(const Duration(milliseconds: 300)),
+          ),
+          isFalse,
+        );
+        expect(d.wasConsumedInitial(url), isTrue);
+      },
+    );
+
+    test(
+      'a link the stream delivered is never processed again as the initial one, even later',
+      () {
+        final d = LinkDeduper(window: const Duration(seconds: 10));
+        final t0 = DateTime(2026, 12, 15, 12);
+        const url = 'https://demo.adto.app/welcome';
+        // Started without a link; app_links then reports the first link
+        // the stream delivered as the initial one.
+        expect(d.shouldProcess(url, initial: false, now: t0), isTrue);
+        expect(
+          d.shouldProcess(
+            url,
+            initial: true,
+            now: t0.add(const Duration(minutes: 5)),
+          ),
+          isFalse,
+        );
+      },
+    );
+
     test('different URLs never collide', () {
       final d = LinkDeduper();
       expect(d.shouldProcess('a://u/s', initial: true), isTrue);
