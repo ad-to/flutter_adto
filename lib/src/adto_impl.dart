@@ -2344,9 +2344,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<EventSendOutcome> _postEventsBatch(
     List<Map<String, Object?>> batch,
   ) async {
+    final generation = _consentGeneration;
     try {
       await _installBeforeEvents();
       final deviceId = await _deviceIdForTelemetry();
+      // Collection turned off while this batch waited for the install
+      // (up to 45 s): it must not go out after the user said no.
+      if (!_sdkState.enabled || generation != _consentGeneration) {
+        return EventSendOutcome.retry;
+      }
       // The queue holds the phone's times; they go on the clock the batch is
       // signed on (nothing awaited in between), each by the gap known when
       // it was recorded, or the server would move them a second time.

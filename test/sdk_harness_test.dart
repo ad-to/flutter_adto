@@ -740,6 +740,29 @@ void main() {
     });
   });
 
+  test(
+    'a batch waiting for the install is not sent once collection is turned off',
+    () async {
+      final install = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/app-installs') await install.future;
+        return null;
+      };
+      final init = FlutterAdto().initialize(config);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(h.paths, contains('POST /api/v1/app-installs'));
+      await FlutterAdto().trackEvent('before_opt_out');
+      final flushing = FlutterAdto().flush();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await FlutterAdto().setEnabled(false);
+      install.complete();
+      await init;
+      await flushing;
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/events')));
+    },
+  );
+
   group('values JSON cannot carry', () {
     test(
       'a revenue that is NaN or infinite tracks nothing and throws nothing',

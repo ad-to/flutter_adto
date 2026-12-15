@@ -29,6 +29,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   event was lost. It is now sent as its ISO-8601 UTC string, an enum as its name and an object
   with `toJson()` as what that returns; NaN, infinite numbers and other objects are left out.
   A `revenue` that is NaN or infinite tracks nothing (a debug log says why).
+- **An event batch is no longer sent after `setEnabled(false)`.** A batch waiting for the
+  install registration (up to 45 seconds) was posted when the wait ended, even if collection had
+  been turned off meanwhile.
 
 ## [1.4.1] - 2026-12-14
 
