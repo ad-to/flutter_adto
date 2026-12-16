@@ -241,13 +241,15 @@ abstract interface class FlutterAdto {
   /// Turn all SDK collection off (false) or back on (true). The choice is
   /// persisted, so it holds across restarts until changed.
   ///
-  /// While disabled the SDK records nothing: no click or app-open reports, no
-  /// install registration, no late claims, no pasteboard reads, no device
-  /// pings, and new events are discarded (the queue is cleared when
-  /// disabling). Incoming links are still parsed and delivered to
-  /// [onLinkClick]. Enabling again registers the install if it never was:
-  /// the store referrer still attributes it deterministically, while the
-  /// fingerprint window may have passed.
+  /// While disabled the SDK sends nothing on its own: no click or app-open
+  /// reports, no install registration, no late claims, no pasteboard reads
+  /// and no device pings. Events you track are held in the on-disk queue for
+  /// up to 7 days, and incoming links are still parsed and delivered to
+  /// [onLinkClick], their click and open held in memory for this process.
+  /// Enabling again sends the held events, reports the held links and
+  /// registers the install if it never was: the store referrer still
+  /// attributes it deterministically, while the fingerprint window may have
+  /// passed. Events held longer than 7 days are dropped, never sent.
   Future<void> setEnabled(bool enabled);
 
   /// Whether collection is enabled (see [setEnabled]). True by default.
