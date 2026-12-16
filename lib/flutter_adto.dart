@@ -139,7 +139,11 @@ abstract interface class FlutterAdto {
   /// Resolve a link by username and slug (public endpoint)
   Future<AdtoLinkResolution> resolveLink(String username, String slug);
 
-  /// Stream of incoming link clicks
+  /// Broadcasts incoming link clicks. With no listener, the SDK holds the
+  /// most recent valid click and delivers it to the first listener that
+  /// subscribes within 60 seconds, even after [initialize] returns. A
+  /// [handleUrl] click is not held. Route on this stream or on
+  /// [getInitialLink], not both.
   Stream<AdtoLinkClick> get onLinkClick;
 
   /// Stream of app install events
@@ -148,14 +152,18 @@ abstract interface class FlutterAdto {
   /// Get the current app install response (if available)
   AdtoAppInstallResponse? get currentAppInstall;
 
-  /// Get the initial link if app was opened via a link
+  /// Returns the latest click for the launch URL, or null if the app was not
+  /// opened by a link. A click read this way is not held for a later
+  /// [onLinkClick] listener.
   Future<AdtoLinkClick?> getInitialLink();
 
   /// An AdTo link tapped inside the app's own UI, such as a link in
   /// a chat message or a feed. iOS and Android never hand a Universal Link or
   /// an App Link back to the app that shows it, so pass the URL here: it is
   /// routed like a link that opened the app ([onLinkClick] emits it, with
-  /// `inApp` true, once), and counted as an app open, not as a click.
+  /// `inApp` true, once), and counted as an app open, not as a click. The
+  /// return value is that click: it is not replayed to a listener that
+  /// subscribes later.
   /// Returns null for a URL that is not an AdTo link (open
   /// it yourself) and for an authentication callback.
   Future<AdtoLinkClick?> handleUrl(String url);

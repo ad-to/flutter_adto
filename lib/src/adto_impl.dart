@@ -99,14 +99,55 @@ final class FlutterAdtoImpl implements FlutterAdto {
   static bool? debugIsIOS;
   static bool get _isIOS => debugIsIOS ?? Platform.isIOS;
 
+  /// Tests run on the host: true stands in for Android in the check for a
+  /// launch from the recents screen.
+  @visibleForTesting
+  static bool? debugIsAndroid;
+
   /// App links instance for handling deep links
   final _appLinks = AppLinks();
 
   /// Configuration
   AdtoConfig? _config;
 
-  /// Stream controller for link clicks
-  final _linkClickController = StreamController<AdtoLinkClick>.broadcast();
+  late final _linkClickController = StreamController<AdtoLinkClick>.broadcast(
+    // Delivered in a microtask, so a listener that cancels at once does not
+    // take the click with it.
+    onListen: () => scheduleMicrotask(_deliverHeldClick),
+  );
+
+  /// Every incoming link is numbered as it arrives, before anything waits:
+  /// the most recent link is the highest number, however long each one
+  /// takes to resolve.
+  int _linkArrivals = 0;
+
+  /// The number of the launch link, taken before the SDK listens for links.
+  int _launchArrival = 0;
+
+  /// The highest number delivered to a listener, held, or handed to the
+  /// app. Nothing older is held after it.
+  int _newestArrival = 0;
+
+  /// The latest click nobody was listening for: the click, its arrival
+  /// number and when it was held.
+  (AdtoLinkClick, int, DateTime)? _heldClick;
+  static const _holdDuration = Duration(seconds: 60);
+
+  @visibleForTesting
+  AdtoLinkClick? get debugHeldClick => _heldClick?.$1;
+
+  // getInitialLink can return before ordered delivery reaches this click.
+  // Mark the object without retaining it or suppressing a later tap on the URL.
+  final _readByApp = Expando<bool>();
+
+  /// Set as soon as dispose() starts: a link still resolving is then neither
+  /// held nor delivered.
+  bool _disposed = false;
+
+  // Use the device clock like the deduper. A server clock correction
+  // during initialization must not change how long a click is held.
+  @visibleForTesting
+  DateTime Function() linkNow = DateTime.now;
 
   /// BehaviorSubject for app install events - automatically handles late subscribers
   final _appInstallSubject = BehaviorSubject<AdtoAppInstallResponse>();
@@ -176,7 +217,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// Links the stream delivered before the cold-start link was handled,
   /// handled in order right after it; null once links are handled as
   /// they arrive.
-  List<(Uri, DateTime)>? _earlyLinks;
+  List<(Uri, DateTime, int)>? _earlyLinks;
   Completer<void>? _linksReady;
   Future<void> _linkDelivery = Future.value();
   StreamSubscription<String>? _pasteControlSubscription;
@@ -412,22 +453,59 @@ final class FlutterAdtoImpl implements FlutterAdto {
   // Deep links
   // ============================================================
 
+  /// A link reached the app: nothing that arrived before it is held on.
+  void _passArrival(int arrival) {
+    if (arrival <= _newestArrival) return;
+    _newestArrival = arrival;
+    final held = _heldClick;
+    if (held != null && held.$2 < arrival) _heldClick = null;
+  }
+
+  /// Give [click] to the listeners. With none, keep it for the first one,
+  /// unless [hold] is false, it is an error, a newer link came first or the
+  /// app already read it.
+  void _emitLinkClick(AdtoLinkClick click, {int? arrival, bool hold = true}) {
+    if (_disposed || _linkClickController.isClosed) return;
+    final number = click.error == null ? arrival : null;
+    if (_linkClickController.hasListener) {
+      if (number != null) _passArrival(number);
+      _linkClickController.add(click);
+      return;
+    }
+    if (!hold || number == null || number < _newestArrival) return;
+    _passArrival(number);
+    _heldClick = _readByApp[click] == true ? null : (click, number, linkNow());
+  }
+
+  void _deliverHeldClick() {
+    final held = _heldClick;
+    // Without a listener it stays held for the next first one.
+    if (held == null || !_linkClickController.hasListener) return;
+    _heldClick = null;
+    final (click, _, heldAt) = held;
+    if (linkNow().difference(heldAt) < _holdDuration) {
+      _linkClickController.add(click);
+    }
+  }
+
   /// Subscribe to the links that open the running app. Until
   /// [_setupAppLinks] has handled the cold-start link they are kept in
   /// [_earlyLinks]; app_links also replays the launch link here, which the
   /// deduper folds into the cold-start one.
   void _listenForLinks() {
     unawaited(_linkSubscription?.cancel());
+    _launchArrival = ++_linkArrivals;
     _earlyLinks = [];
     _linksReady = Completer<void>();
     _linkSubscription = _appLinks.uriLinkStream.listen(
       (uri) {
+        final arrival = ++_linkArrivals;
         final early = _earlyLinks;
         if (early != null) {
-          early.add((uri, DateTime.now()));
+          early.add((uri, DateTime.now(), arrival));
           return;
         }
-        _deliverLink(uri, initial: false);
+        _deliverLink(uri, initial: false, arrival: arrival);
       },
       onError: (error) {
         final linkClick = AdtoLinkClick(
@@ -437,16 +515,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
           error: AdtoError.linkError('Failed to process link: $error'),
           receivedAt: DateTime.now(),
         );
-        _linkClickController.add(linkClick);
+        _emitLinkClick(linkClick);
       },
     );
   }
 
   /// Start resolution immediately. Only emission waits for earlier links,
   /// so a slow launch link cannot route the app back after a later tap.
-  Future<AdtoLinkClick>? _deliverLink(
+  /// Returns the click under way and its arrival number: a repeat keeps the
+  /// first one's.
+  (Future<AdtoLinkClick>, int)? _deliverLink(
     Uri uri, {
     required bool initial,
+    required int arrival,
     DateTime? receivedAt,
   }) {
     if (!_initialized) return null;
@@ -456,23 +537,23 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // Invalid UTF-8 in the query cannot be checked for auth tokens.
       return null;
     }
-    final (processing, duplicate) = _processOnce(
+    final (processing, number, duplicate) = _processOnce(
       uri,
       initial: initial,
+      arrival: arrival,
       receivedAt: receivedAt,
     );
-    if (duplicate) return processing;
+    if (duplicate) return (processing, number);
     final previous = _linkDelivery;
     _linkDelivery = processing.then(
       (click) async {
         await previous;
-        if (!_linkClickController.isClosed) _linkClickController.add(click);
+        _emitLinkClick(click, arrival: number);
       },
       onError: (Object error) async {
         await previous;
         _log('Link not delivered: $error');
-        if (_linkClickController.isClosed) return;
-        _linkClickController.add(
+        _emitLinkClick(
           AdtoLinkClick(
             originalUrl: uri.toString(),
             slug: 'unknown',
@@ -483,7 +564,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         );
       },
     );
-    return processing;
+    return (processing, number);
   }
 
   /// Handle the cold-start link, then the links that arrived meanwhile.
@@ -492,7 +573,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// either.
   Future<void> _setupAppLinks() async {
     try {
-      if (Platform.isAndroid) {
+      if (debugIsAndroid ?? Platform.isAndroid) {
         // Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY guard: a task
         // re-launched from recents replays the original intent (and its
         // link) — not a new open, so neither logged nor emitted.
@@ -510,8 +591,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     } finally {
       final early = _earlyLinks ?? const [];
       _earlyLinks = null;
-      for (final (uri, at) in early) {
-        _deliverLink(uri, initial: false, receivedAt: at);
+      for (final (uri, at, arrival) in early) {
+        _deliverLink(uri, initial: false, arrival: arrival, receivedAt: at);
       }
       _linksReady?.complete();
       _linksReady = null;
@@ -526,7 +607,12 @@ final class FlutterAdtoImpl implements FlutterAdto {
       return;
     }
     final replay = _earlyLinks?.where((entry) => entry.$1 == uri).firstOrNull;
-    _deliverLink(uri, initial: true, receivedAt: replay?.$2);
+    _deliverLink(
+      uri,
+      initial: true,
+      arrival: _launchArrival,
+      receivedAt: replay?.$2,
+    );
   }
 
   @override
@@ -539,18 +625,23 @@ final class FlutterAdtoImpl implements FlutterAdto {
       return null;
     }
     if (_parseAdtoUrl(uri) == null) return null;
-    final (processing, duplicate) = _processOnce(
+    final arrival = ++_linkArrivals;
+    final (processing, _, duplicate) = _processOnce(
       uri,
       initial: false,
+      arrival: arrival,
       inApp: true,
     );
     final click = await processing;
-    if (!duplicate) {
+    // The caller has the click now, so it is never held, and an older held
+    // click must not route the app back from it.
+    if (click.error == null) _passArrival(arrival);
+    if (!duplicate && _linkClickController.hasListener) {
       // Emit after any earlier link still resolving, as _deliverLink does,
       // so a slow launch link cannot route the app back after this tap.
       final previous = _linkDelivery;
       _linkDelivery = previous.then((_) {
-        if (!_linkClickController.isClosed) _linkClickController.add(click);
+        _emitLinkClick(click, arrival: arrival, hold: false);
       });
     }
     return click;
@@ -559,25 +650,32 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// Results of the links processed in this process, so a repeat delivery
   /// (the cold-start URL on both entry points, a host app calling
   /// [getInitialLink] later) resolves to the same click object.
-  final Map<String, Future<AdtoLinkClick>> _linkResults = {};
+  final Map<String, (Future<AdtoLinkClick>, int)> _linkResults = {};
   static const int _maxLinkResults = 50;
 
-  /// The processing of [uri], and whether it was already underway. Cold
+  /// The processing of [uri], its arrival number, and whether it was
+  /// already underway. Cold
   /// starts deliver the same link on both getInitialLink and uriLinkStream
   /// (and again whenever the host app calls [getInitialLink]): the deduper
   /// consumes the cold-start URL once per process and folds echoes inside
   /// a short window (LinkDeduper), so the click and the open are
   /// logged once and [onLinkClick] emits once.
-  (Future<AdtoLinkClick>, bool) _processOnce(
+  (Future<AdtoLinkClick>, int, bool) _processOnce(
     Uri uri, {
     required bool initial,
+    required int arrival,
     DateTime? receivedAt,
     bool inApp = false,
   }) {
     final key = uri.toString();
-    if (!_linkDeduper.shouldProcess(key, initial: initial, inApp: inApp)) {
+    if (!_linkDeduper.shouldProcess(
+      key,
+      initial: initial,
+      inApp: inApp,
+      now: linkNow(),
+    )) {
       final seen = _linkResults[key];
-      if (seen != null) return (seen, true);
+      if (seen != null) return (seen.$1, seen.$2, true);
       // Consumed earlier but evicted from the result cache — still a repeat.
       final parsed = _parseAdtoUrl(uri);
       return (
@@ -590,6 +688,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
             inApp: inApp,
           ),
         ),
+        arrival,
         true,
       );
     }
@@ -598,11 +697,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
       inApp: inApp,
       receivedAt: receivedAt ?? DateTime.now(),
     );
-    _linkResults[key] = processing;
+    _linkResults[key] = (processing, arrival);
     while (_linkResults.length > _maxLinkResults) {
       _linkResults.remove(_linkResults.keys.first);
     }
-    return (processing, false);
+    return (processing, arrival, false);
   }
 
   /// Process an AdTo link using pure Dart URL parsing
@@ -1281,14 +1380,28 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<AdtoLinkClick?> getInitialLink() async {
     _ensureInitialized();
 
-    // Let setup claim the launch link and emit it on the stream first.
+    // Let setup queue the launch link for delivery first.
     if (_linksReady != null) await _linksReady!.future;
     if (_launchedFromHistory) return null;
     try {
       final initialUri = await _appLinks.getInitialLink().timeout(_auxTimeout);
       if (initialUri != null) {
         // A host read may win the race with the first stream delivery.
-        return await _deliverLink(initialUri, initial: true);
+        final delivery = _deliverLink(
+          initialUri,
+          initial: true,
+          arrival: _launchArrival,
+        );
+        if (delivery == null) return null;
+        final (processing, arrival) = delivery;
+        final click = await processing;
+        if (click.error == null) {
+          // The app has this click: do not hold it. A newer tap stays held.
+          _readByApp[click] = true;
+          if (arrival > _newestArrival) _newestArrival = arrival;
+          if (_heldClick?.$2 == arrival) _heldClick = null;
+        }
+        return click;
       }
       return null;
     } catch (e) {
@@ -2723,6 +2836,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   /// Dispose resources
   Future<void> dispose() async {
+    // Before the first await: a link that resolves meanwhile goes nowhere.
+    _disposed = true;
+    _heldClick = null;
     await _linkSubscription?.cancel();
     await _pasteControlSubscription?.cancel();
     _pasteControlSubscription = null;
