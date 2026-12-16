@@ -119,6 +119,49 @@ void main() {
     },
   );
 
+  for (final outcome in [EventSendOutcome.sent, EventSendOutcome.drop]) {
+    test(
+      'full queue keeps unsent events after a ${outcome.name} batch',
+      () async {
+        final file = File('${tempDir.path}/.adto_event_queue.jsonl');
+        await file.writeAsString(
+          List.generate(1000, (i) => jsonEncode(ev('e$i'))).join('\n'),
+        );
+        final started = Completer<void>();
+        final answer = Completer<EventSendOutcome>();
+        final sent = <String>[];
+        await queue.resetForTest(
+          directoryProvider: () async => tempDir,
+          keepFile: true,
+          sender: (batch) async {
+            sent.addAll(batch.map((e) => e['event_name'] as String));
+            started.complete();
+            return answer.future;
+          },
+        );
+        final flushing = queue.flush();
+        await started.future;
+        // The cap evicts part of the batch while the sender is waiting.
+        await queue.enqueue(ev('new'));
+        answer.complete(outcome);
+        await flushing;
+
+        expect(sent, List.generate(100, (i) => 'e$i'));
+        expect(queue.pendingCount, 901);
+        expect(
+          queue.droppedBatchCount,
+          outcome == EventSendOutcome.drop ? 1 : 0,
+        );
+        expect(
+          (await file.readAsLines()).map(
+            (line) => jsonDecode(line)['event_name'],
+          ),
+          [...List.generate(900, (i) => 'e${i + 100}'), 'new'],
+        );
+      },
+    );
+  }
+
   test('batch is capped at 100 events per flush', () async {
     final sizes = <int>[];
     await queue.resetForTest(

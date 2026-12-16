@@ -141,8 +141,7 @@ class EventQueueService {
 
   /// Discard every queued event, in memory and on disk, including those
   /// an earlier launch left and a batch being sent (it stays sent or
-  /// unsent, but is not removed again). What `setEnabled(false)` does
-  /// after [stop].
+  /// unsent, but is not removed again).
   Future<void> clear() async {
     _epoch++;
     _queue.clear();
@@ -228,11 +227,12 @@ class EventQueueService {
       if (epoch != _epoch) return;
       switch (outcome) {
         case EventSendOutcome.sent:
-          _queue.removeRange(0, batch.length);
-          await _persist();
         case EventSendOutcome.drop:
-          _droppedBatches++;
-          _queue.removeRange(0, batch.length);
+          if (outcome == EventSendOutcome.drop) _droppedBatches++;
+          // Enqueues at capacity may have evicted some or all of the batch
+          // during the send. Remove only the original entries still here.
+          final completed = Set<Map<String, Object?>>.identity()..addAll(batch);
+          _queue.removeWhere(completed.contains);
           await _persist();
         case EventSendOutcome.retry:
           break;
