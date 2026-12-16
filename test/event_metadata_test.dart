@@ -16,6 +16,28 @@ void main() {
     expect(jsonSafeMetadata(null), isNull);
   });
 
+  test('cycles are omitted without copying their contents repeatedly', () {
+    final map = <String, Object?>{'key': 'value'};
+    map['self'] = map;
+    expect(jsonSafeMetadata({'a': map, 'b': map}), {
+      'a': {'key': 'value'},
+      'b': {'key': 'value'},
+    });
+  });
+
+  test('a throwing iterable cannot lose the rest of an event', () {
+    final bad = [1].map((i) => throw StateError('bad value'));
+    expect(jsonSafeMetadata({'ok': 1, 'bad': bad}), {'ok': 1});
+  });
+
+  test('a lazy iterable is bounded by the event size limit', () {
+    var reads = 0;
+    final values = Iterable.generate(20000, (i) => ++reads);
+    final result = jsonSafeMetadata({'values': values})!;
+    expect(reads, lessThan(20000));
+    expect(result.containsKey('values'), isFalse);
+  });
+
   test('JSON values pass unchanged', () {
     final input = {
       's': 'x',
