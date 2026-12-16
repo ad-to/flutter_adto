@@ -28,22 +28,35 @@ class LinkDeduper {
   /// How many stream deliveries are remembered for the cold-start check.
   static const int _maxDelivered = 100;
 
+  // app_links keeps the first platform link for the whole process,
+  // even after it falls out of both short-lived caches.
+  String? _firstStreamLink;
   final Set<String> _consumedInitial = <String>{};
   final Map<String, DateTime> _recent = <String, DateTime>{};
   final LinkedHashSet<String> _delivered = LinkedHashSet<String>();
 
   /// Whether [key] (the URL) should be processed. [initial] marks the
   /// cold-start delivery (`getInitialLink`).
-  bool shouldProcess(String key, {required bool initial, DateTime? now}) {
+  bool shouldProcess(
+    String key, {
+    required bool initial,
+    bool inApp = false,
+    DateTime? now,
+  }) {
     final t = now ?? DateTime.now();
     _recent.removeWhere((_, seen) => t.difference(seen) > window);
     if (initial) {
       if (!_consumedInitial.add(key)) return false; // once per process
       // The stream delivered it first: the same open.
-      if (_delivered.contains(key) || _recent.containsKey(key)) return false;
+      if (_firstStreamLink == key ||
+          _delivered.contains(key) ||
+          _recent.containsKey(key)) {
+        return false;
+      }
       _recent[key] = t;
       return true;
     }
+    if (!inApp) _firstStreamLink ??= key;
     _remember(key);
     if (_recent.containsKey(key)) return false; // echo inside the window
     _recent[key] = t;

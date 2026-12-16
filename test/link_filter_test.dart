@@ -139,6 +139,24 @@ void main() {
       },
     );
 
+    test('the first stream link stays consumed after 100 other links', () {
+      final d = LinkDeduper();
+      final t = DateTime.utc(2026);
+      const first = 'https://demo.adto.app/first';
+      expect(d.shouldProcess(first, initial: false, now: t), isTrue);
+      for (var i = 0; i < 100; i++) {
+        d.shouldProcess('https://demo.adto.app/$i', initial: false, now: t);
+      }
+      expect(
+        d.shouldProcess(
+          first,
+          initial: true,
+          now: t.add(const Duration(hours: 1)),
+        ),
+        isFalse,
+      );
+    });
+
     test('different URLs never collide', () {
       final d = LinkDeduper();
       expect(d.shouldProcess('a://u/s', initial: true), isTrue);
