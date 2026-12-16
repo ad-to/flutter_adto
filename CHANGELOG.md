@@ -18,9 +18,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- **The first listener can subscribe after `initialize()`.** When no one is listening
-  to `onLinkClick`, the SDK holds the latest link for 60 seconds. Reading that link
-  with `getInitialLink()` clears it so the listener won't route it again.
+- **The first listener can subscribe after `initialize()`.** With no `onLinkClick`
+  listener, the SDK holds the most recent valid click and delivers it to the first
+  listener that subscribes within 60 seconds. A click already returned by `handleUrl`
+  or `getInitialLink()` is not held, and `handleUrl` drops an older held one.
 - **The launch link counts once.** Reading `getInitialLink()` and receiving the same link
   from app_links now produce one click and one app open, whichever arrives first.
   An active `onLinkClick` listener receives one event.

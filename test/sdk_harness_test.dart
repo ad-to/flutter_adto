@@ -46,6 +46,9 @@ class Harness {
   /// listened) or when the host app listened first.
   void emitLink(String url) => _linkSink?.success(url);
 
+  /// What the native getLaunchInfo answers for a launch from recents.
+  bool launchedFromHistory = false;
+
   /// What the native getDeviceId answers (null: nothing).
   String? deviceId;
 
@@ -106,6 +109,8 @@ class Harness {
     // device id and the pasteboard's counter when a test sets them.
     messenger.setMockMethodCallHandler(_identifiers, (call) async {
       switch (call.method) {
+        case 'getLaunchInfo':
+          return launchedFromHistory ? {'fromHistory': true} : null;
         case 'getDeviceId':
           return deviceIdHold != null ? deviceIdHold!.future : deviceId;
         case 'pasteboardChangeCount':
@@ -291,6 +296,28 @@ void main() {
       await h.settle();
     }
 
+    /// Holds the resolution of [slug] back until the returned one completes.
+    Completer<void> stallResolve(String slug) {
+      final gate = Completer<void>();
+      h.answer = (request) async {
+        final path = request.url.path;
+        if (path.startsWith('/api/v1/resolve/') && path.endsWith('/$slug')) {
+          await gate.future;
+        }
+        return null;
+      };
+      return gate;
+    }
+
+    /// The SDK's clock, moved by the returned function.
+    void Function(Duration) fakeClock() {
+      var now = DateTime.utc(2026);
+      FlutterAdtoImpl.instance.linkNow = () => now;
+      return (by) => now = now.add(by);
+    }
+
+    String? heldSlug() => FlutterAdtoImpl.instance.debugHeldClick?.slug;
+
     Future<List<AdtoLinkClick>> listen() async {
       final clicks = <AdtoLinkClick>[];
       final sub = FlutterAdto().onLinkClick.listen(clicks.add);
@@ -300,15 +327,19 @@ void main() {
       return clicks;
     }
 
-    test('only the first late listener gets the launch link', () async {
+    test('the first late listener gets the launch link, once', () async {
       await start();
-      final second = <AdtoLinkClick>[];
-      final first = listen();
-      final sub = FlutterAdto().onLinkClick.listen(second.add);
-      expect((await first).single.slug, 'spring');
-      expect(second, isEmpty);
-      await sub.cancel();
+      expect((await listen()).single.slug, 'spring');
       expect(await listen(), isEmpty);
+    });
+
+    test('cancelling before delivery keeps the click', () async {
+      await start();
+      final cancelled = <AdtoLinkClick>[];
+      await FlutterAdto().onLinkClick.listen(cancelled.add).cancel();
+      await pumpEventQueue();
+      expect(cancelled, isEmpty);
+      expect((await listen()).single.slug, 'spring');
     });
 
     test('a repeat after the early listener leaves is skipped', () async {
@@ -322,13 +353,32 @@ void main() {
       expect(await listen(), isEmpty);
     });
 
-    test('a held link expires after 60 seconds', () async {
-      var now = DateTime.utc(2026);
-      FlutterAdtoImpl.instance.linkNow = () => now;
+    test('a held link is still delivered just before 60 seconds', () async {
+      final advance = fakeClock();
       await start();
-      now = now.add(const Duration(seconds: 60));
+      advance(const Duration(milliseconds: 59999));
+      expect((await listen()).single.slug, 'spring');
+    });
+
+    test('a held link expires at 60 seconds', () async {
+      final advance = fakeClock();
+      await start();
+      advance(const Duration(seconds: 60));
       expect(await listen(), isEmpty);
+      expect(heldSlug(), isNull);
       expect((await FlutterAdto().getInitialLink())?.slug, 'spring');
+    });
+
+    test('the 60 seconds start when the click is held', () async {
+      final advance = fakeClock();
+      final resolve = stallResolve('spring');
+      h.initialLink = launch;
+      await FlutterAdto().initialize(config);
+      advance(const Duration(seconds: 30));
+      resolve.complete();
+      await h.settle();
+      advance(const Duration(seconds: 59));
+      expect((await listen()).single.slug, 'spring');
     });
 
     test('a later tap on the same URL is a new click', () async {
@@ -344,15 +394,118 @@ void main() {
       expect(next, isNot(same(initial)));
     });
 
-    test('a new in-app tap gets its own 60 seconds', () async {
-      var now = DateTime.utc(2026);
-      FlutterAdtoImpl.instance.linkNow = () => now;
+    test('a handleUrl click is not held and drops an older one', () async {
       await start();
-      now = now.add(const Duration(seconds: 59));
-      final click = await FlutterAdto().handleUrl(later);
+      expect(heldSlug(), 'spring');
+      expect((await FlutterAdto().handleUrl(later))?.slug, 'summer');
+      await h.settle();
+      expect(heldSlug(), isNull);
+      expect(await listen(), isEmpty);
+    });
+
+    test(
+      'a handleUrl repeat of an older link drops a newer held one',
+      () async {
+        await start();
+        h.emitLink(later);
+        await h.settle();
+        expect((await FlutterAdto().handleUrl(launch))?.slug, 'spring');
+        expect(await listen(), isEmpty);
+      },
+    );
+
+    test('a slow handleUrl does not replace a newer held link', () async {
+      await start();
+      final resolve = stallResolve('winter');
+      final inApp = FlutterAdto().handleUrl('https://demo.adto.app/winter');
+      h.emitLink(later);
+      await h.settle();
+      resolve.complete();
+      expect((await inApp)?.slug, 'winter');
       await pumpEventQueue();
-      now = now.add(const Duration(seconds: 59));
-      expect((await listen()).single, same(click));
+      expect((await listen()).single.slug, 'summer');
+    });
+
+    test(
+      'a launch link still resolving does not replace a later tap',
+      () async {
+        final resolve = stallResolve('spring');
+        h.initialLink = launch;
+        await FlutterAdto().initialize(config);
+        h.emitLink(later);
+        await pumpEventQueue();
+        resolve.complete();
+        await h.settle();
+        expect((await listen()).single.slug, 'summer');
+      },
+    );
+
+    test(
+      'a link older than a handleUrl click is not held when it resolves',
+      () async {
+        final resolve = stallResolve('spring');
+        h.initialLink = launch;
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().handleUrl(later);
+        resolve.complete();
+        await h.settle();
+        expect(heldSlug(), isNull);
+        expect(await listen(), isEmpty);
+      },
+    );
+
+    test('a late launch link is not held after a newer one was delivered to a '
+        'listener that left', () async {
+      h.initialLink = launch;
+      h.initialLinkHold = Completer<void>();
+      final clicks = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+      // Returns once the platform read of the launch link has stalled.
+      await FlutterAdto().initialize(config);
+      h.emitLink(later);
+      await h.settle();
+      await sub.cancel();
+      expect(clicks.single.slug, 'summer');
+      h.initialLinkHold!.complete();
+      await h.settle();
+      expect(h.paths.where((p) => p == 'POST /api/v1/clicks'), hasLength(2));
+      expect(heldSlug(), isNull);
+      expect(await listen(), isEmpty);
+    });
+
+    test('an older launch read does not erase a newer same-URL tap', () async {
+      final advance = fakeClock();
+      final resolve = Completer<void>();
+      var stalled = false;
+      h.answer = (request) async {
+        if (!stalled && request.url.path.startsWith('/api/v1/resolve/')) {
+          stalled = true;
+          await resolve.future;
+        }
+        return null;
+      };
+      h.initialLink = launch;
+      await FlutterAdto().initialize(config);
+      final initial = FlutterAdto().getInitialLink();
+      await pumpEventQueue();
+      advance(const Duration(seconds: 11));
+      h.emitLink(launch);
+      await h.settle();
+      resolve.complete();
+      final read = await initial;
+      await h.settle();
+      final next = (await listen()).single;
+      expect(next, isNot(same(read)));
+    });
+
+    test('a launch from recents is not held for a late listener', () async {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
+      h.launchedFromHistory = true;
+      await start();
+      expect(heldSlug(), isNull);
+      expect(await listen(), isEmpty);
+      expect(await FlutterAdto().getInitialLink(), isNull);
     });
 
     test('a launch link read while resolving is not held afterwards', () async {
@@ -413,10 +566,28 @@ void main() {
 
     test('dispose drops a held click', () async {
       await start();
-      final links = FlutterAdto().onLinkClick;
+      expect(heldSlug(), 'spring');
       await FlutterAdto().dispose();
-      expect(await links.toList(), isEmpty);
+      expect(heldSlug(), isNull);
     });
+
+    test(
+      'a link still resolving at dispose is never delivered or held',
+      () async {
+        final resolve = stallResolve('spring');
+        h.initialLink = launch;
+        await FlutterAdto().initialize(config);
+        final clicks = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+        final disposed = FlutterAdto().dispose();
+        resolve.complete();
+        await disposed;
+        await h.settle();
+        await sub.cancel();
+        expect(clicks, isEmpty);
+        expect(heldSlug(), isNull);
+      },
+    );
   });
 
   group('the launch link replayed on the stream', () {
