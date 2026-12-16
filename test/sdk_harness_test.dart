@@ -853,7 +853,7 @@ void main() {
     );
 
     test(
-      'a revoke drops the held link report; held events stay for the next consent',
+      'a revoke keeps the held link report and held events for the next consent',
       () async {
         h.initialLink = 'https://demo.adto.app/spring';
         await FlutterAdto().initialize(waiting);
@@ -861,8 +861,7 @@ void main() {
         await FlutterAdto().setEnabled(false);
         await FlutterAdto().setEnabled(true);
         await h.settle();
-        expect(h.paths, isNot(contains('POST /api/v1/clicks')));
-        expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
+        expect(h.paths, contains('POST /api/v1/clicks'));
         expect(h.paths, contains('POST /api/v1/events'));
       },
     );

@@ -79,6 +79,7 @@ class SdkStateStore {
   LastOpen? _lastOpen;
   String? _pingDay;
   Future<void>? _loading;
+  Future<void> _writes = Future.value();
 
   /// Getters read the in-memory copy: call [load] (initialize does) first.
   String? get customerId => _customerId;
@@ -120,6 +121,8 @@ class SdkStateStore {
     _lastOpen = null;
     _pingDay = null;
     _loading = null;
+    await _writes;
+    _writes = Future.value();
     if (directoryProvider != null) {
       final dir = await directoryProvider();
       _file = File('${dir.path}/$_stateFileName');
@@ -211,10 +214,23 @@ class SdkStateStore {
     await _persist();
   }
 
-  Future<void> _persist() async {
+  /// Writes run one at a time, and each writes the state as it is when it
+  /// runs, so the last one leaves the latest state. Each goes to a
+  /// temporary file that is then renamed over the state file: the rename is
+  /// atomic, so two writes close together, or a process killed mid-write,
+  /// never leave a mixed or truncated file that would lose the consent
+  /// choice, the customer id or the install id.
+  Future<void> _persist() {
+    final write = _writes.then((_) => _write());
+    _writes = write;
+    return write;
+  }
+
+  Future<void> _write() async {
     try {
       final file = await _fileRef();
-      await file.writeAsString(
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(
         jsonEncode({
           if (_customerId != null) 'customer_id': _customerId,
           if (_enabled != null) 'enabled': _enabled,
@@ -223,7 +239,9 @@ class SdkStateStore {
           if (_lastOpen != null) 'last_open': _lastOpen!.toJson(),
           if (_pingDay != null) 'ping_day': _pingDay,
         }),
+        flush: true,
       );
+      await temp.rename(file.path);
     } catch (_) {}
   }
 }

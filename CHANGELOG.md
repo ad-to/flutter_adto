@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## Unreleased
 
+### Changed
+
+- **`setEnabled(false)` holds data instead of discarding it.** Events tracked while
+  collection is off stay on the device for up to 7 days, and links that open the app stay
+  in memory for this process; both are sent if the user turns collection back on. The
+  `setEnabled` documentation used to say new events were discarded and the queue cleared.
+- **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it
+  returns a click with an error instead.
+
 ### Fixed
 
 - **The launch link counts once.** Reading `getInitialLink()` and receiving the same link
@@ -30,7 +39,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Pending requests respect changes to consent.** Event batches, link reports and device
   pings check consent again after waiting for install or device details. Events tracked
   while collection is off stay on the device for up to 7 days. Enabling collection
-  resumes delivery even if a previous flush was still waiting.
+  resumes delivery even if a previous flush was still waiting. A repeat `identify` while
+  collection is off is skipped instead of queued once per call.
+- **The saved SDK state is written atomically, one write at a time.** Two writes close
+  together, such as the install id and the launch link after consent, could leave a mixed
+  file and lose the consent choice, customer id and install id on the next launch.
+- **A link passed to `handleUrl` reaches `onLinkClick` after an earlier link that is still
+  resolving**, so a slow launch link cannot route the app back after a later tap.
 
 ## [1.4.1] - 2026-12-14
 

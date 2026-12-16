@@ -128,6 +128,10 @@ class EventQueueService {
   /// Number of events currently queued (visible for tests/diagnostics).
   int get pendingCount => _queue.length;
 
+  /// Whether an event matching [test] is waiting in the queue.
+  bool hasQueued(bool Function(Map<String, Object?> event) test) =>
+      _queue.any(test);
+
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting
   int get droppedCount => _droppedEvents;

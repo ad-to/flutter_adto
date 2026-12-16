@@ -545,7 +545,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
       inApp: true,
     );
     final click = await processing;
-    if (!duplicate) _linkClickController.add(click);
+    if (!duplicate) {
+      // Emit after any earlier link still resolving, as _deliverLink does,
+      // so a slow launch link cannot route the app back after this tap.
+      final previous = _linkDelivery;
+      _linkDelivery = previous.then((_) {
+        if (!_linkClickController.isClosed) _linkClickController.add(click);
+      });
+    }
     return click;
   }
 
@@ -746,13 +753,18 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   Future<void> _replayParkedLinks() async {
+    // Held links are reported under the consent that releases them: one
+    // held across a setEnabled(false) is sent when the user agrees again.
+    final generation = _consentGeneration;
     final parked = List.of(_parkedLinks);
     _parkedLinks.clear();
     for (final p in parked) {
-      if (p.generation != _consentGeneration) continue;
       final username =
           p.username.isEmpty ? await _accountUsername() ?? '' : p.username;
-      if (!_canSend(p.generation)) continue;
+      if (!_canSend(generation)) {
+        _parkedLinks.add(p); // consent went away meanwhile: keep holding it
+        continue;
+      }
       _reportLink(
         username,
         p.slug,
@@ -2481,6 +2493,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // so apps can call this on every launch without duplicate rows.
     final identifyKey = jsonEncode([customerId, name, email, phone]);
     if (identifyKey == _sdkState.lastIdentify) return;
+    // While collection is off the identify waits in the queue and the key is
+    // not recorded (a held event can expire unsent), so skip a repeat that is
+    // already waiting there.
+    if (!_sdkState.enabled &&
+        _eventQueue.hasQueued(
+          (e) =>
+              e['type'] == 'identify' &&
+              e['customer_id'] == customerId &&
+              e['name'] == name &&
+              e['email'] == email &&
+              e['phone'] == phone,
+        )) {
+      return;
+    }
     await _sdkState.setCustomerId(
       customerId,
       identifyKey: _sdkState.enabled ? identifyKey : null,
@@ -2599,10 +2625,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final generation = _consentGeneration;
     final saved = _sdkState.setEnabled(enabled);
     if (!enabled) {
-      // Stop sending; queued events stay on the device, held link
-      // reports are dropped (a later consent must not report them).
+      // Stop sending. Queued events stay on the device and held link
+      // reports stay in memory, both sent if the user agrees again.
       _consentGeneration++;
-      _parkedLinks.clear();
       _eventQueue.stop();
       _stopInstallRetries();
       await saved;
