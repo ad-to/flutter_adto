@@ -170,10 +170,13 @@ class SdkStateStore {
     await _persist();
   }
 
-  Future<void> setEnabled(bool enabled) async {
+  /// Compare and update together so overlapping calls see each other.
+  Future<bool> setEnabled(bool enabled) async {
     await load();
+    final changed = this.enabled != enabled;
     _enabled = enabled;
     await _persist();
+    return changed;
   }
 
   Future<void> setInstallId(String? installId) async {

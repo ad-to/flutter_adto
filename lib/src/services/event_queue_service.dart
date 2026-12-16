@@ -67,7 +67,8 @@ class EventQueueService {
   Future<void>? _loading;
   Timer? _timer;
   EventBatchSender? _sender;
-  bool _sending = false;
+  Future<void>? _flushing;
+  bool _flushAfterRestart = false;
   int _droppedEvents = 0;
   int _droppedBatches = 0;
 
@@ -96,7 +97,8 @@ class EventQueueService {
     _file = null;
     _loading = null;
     _sender = sender;
-    _sending = false;
+    _flushing = null;
+    _flushAfterRestart = false;
     _droppedEvents = 0;
     _droppedBatches = 0;
     _epoch++;
@@ -116,6 +118,9 @@ class EventQueueService {
 
   /// Begin periodic flushing. Safe to call repeatedly.
   void start({required EventBatchSender sender}) {
+    // Enabling collection requests a fresh flush even when the previous
+    // sender is still waiting for an install or an HTTP response.
+    if (_sender == null && _flushing != null) _flushAfterRestart = true;
     _sender = sender;
     _timer ??= Timer.periodic(_flushInterval, (_) => flush());
   }
@@ -137,6 +142,7 @@ class EventQueueService {
     _timer?.cancel();
     _timer = null;
     _sender = null;
+    _flushAfterRestart = false;
   }
 
   /// Discard every queued event, in memory and on disk, including those
@@ -195,7 +201,9 @@ class EventQueueService {
       _droppedEvents++;
       return;
     }
+    final epoch = _epoch;
     await _ensureFile();
+    if (epoch != _epoch) return;
     _queue.add(event);
     while (_queue.length > _maxQueueSize) {
       _queue.removeAt(0); // oldest events go first under pressure
@@ -210,18 +218,28 @@ class EventQueueService {
   /// Try to deliver up to [_maxBatchSize] events. A transient failure keeps
   /// the batch queued, a permanent rejection discards it; concurrent calls
   /// coalesce.
-  Future<void> flush() async {
-    final sender = _sender;
-    if (sender == null || _sending) return;
-    _sending = true;
+  Future<void> flush() {
+    if (_sender == null) return Future.value();
+    return _flushing ??= _flush().whenComplete(() {
+      _flushing = null;
+      if (_flushAfterRestart) {
+        _flushAfterRestart = false;
+        return flush();
+      }
+    });
+  }
+
+  Future<void> _flush() async {
+    final epoch = _epoch;
     try {
       // The file first: events an earlier launch queued are in it, not yet
       // in memory, until something loads it.
       await _ensureFile();
       await _dropExpired();
+      final sender = _sender;
+      if (sender == null || _flushAfterRestart || epoch != _epoch) return;
       final batch = _queue.take(_maxBatchSize).toList();
       if (batch.isEmpty) return;
-      final epoch = _epoch;
       final outcome = await sender(batch);
       // Cleared while it was sent: the batch is no longer at the head.
       if (epoch != _epoch) return;
@@ -239,8 +257,6 @@ class EventQueueService {
       }
     } catch (_) {
       // Sender errors mean "retry later" — the batch stays queued.
-    } finally {
-      _sending = false;
     }
   }
 

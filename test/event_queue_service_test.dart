@@ -119,6 +119,44 @@ void main() {
     },
   );
 
+  test('stop during a flush prevents a send that has not started', () async {
+    await queue.enqueue(ev('held'));
+    var sends = 0;
+    queue.start(
+      sender: (_) async {
+        sends++;
+        return EventSendOutcome.sent;
+      },
+    );
+    final flushing = queue.flush();
+    queue.stop();
+    await flushing;
+    expect(sends, 0);
+    expect(queue.pendingCount, 1);
+  });
+
+  test('a concurrent flush waits for the same send', () async {
+    await queue.enqueue(ev('pending'));
+    final answer = Completer<EventSendOutcome>();
+    var sends = 0;
+    queue.start(
+      sender: (_) async {
+        sends++;
+        return answer.future;
+      },
+    );
+    final flushing = queue.flush();
+    var finished = false;
+    final second = queue.flush().then((_) => finished = true);
+    await pumpEventQueue();
+    final premature = finished;
+    answer.complete(EventSendOutcome.sent);
+    await Future.wait([flushing, second]);
+    expect(premature, isFalse);
+    expect(sends, 1);
+    expect(queue.pendingCount, 0);
+  });
+
   for (final outcome in [EventSendOutcome.sent, EventSendOutcome.drop]) {
     test(
       'full queue keeps unsent events after a ${outcome.name} batch',
@@ -361,6 +399,15 @@ void main() {
   });
 
   group('clear', () {
+    test('an enqueue waiting for the file cannot undo a clear', () async {
+      final adding = queue.enqueue(ev('old'));
+      await queue.clear();
+      await adding;
+      expect(queue.pendingCount, 0);
+      final file = File('${tempDir.path}/.adto_event_queue.jsonl');
+      expect(await file.readAsLines(), isEmpty);
+    });
+
     test('discards the queue in memory and on disk', () async {
       await queue.enqueue(ev('a'));
       await queue.clear();

@@ -763,6 +763,67 @@ void main() {
     },
   );
 
+  test(
+    'overlapping consent changes leave the queue in the last requested state',
+    () async {
+      await FlutterAdto().initialize(config);
+      await Future.wait([
+        FlutterAdto().setEnabled(false),
+        FlutterAdto().setEnabled(true),
+      ]);
+      await FlutterAdto().trackEvent('after_consent');
+      await FlutterAdto().flush();
+      expect(await FlutterAdto().isEnabled(), isTrue);
+      expect(h.paths, contains('POST /api/v1/events'));
+    },
+  );
+
+  test(
+    'renewed consent flushes events even while an old batch waits for install',
+    () async {
+      final install = Completer<void>();
+      final started = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/app-installs') {
+          started.complete();
+          await install.future;
+        }
+        return null;
+      };
+      final init = FlutterAdto().initialize(config);
+      await started.future;
+      await FlutterAdto().trackEvent('before');
+      final flushing = FlutterAdto().flush();
+      await pumpEventQueue();
+      await FlutterAdto().setEnabled(false);
+      await FlutterAdto().trackEvent('held');
+      await FlutterAdto().setEnabled(true);
+      install.complete();
+      await init;
+      await flushing;
+      await h.settle();
+      final batch = h.requests.singleWhere(
+        (r) => r.url.path == '/api/v1/events',
+      );
+      expect(
+        (jsonDecode(batch.body)['events'] as List).map((e) => e['event_name']),
+        ['before', 'held'],
+      );
+    },
+  );
+
+  test('a stuck device id read cannot block event delivery', () async {
+    await FlutterAdto().initialize(config);
+    await FlutterAdto().trackEvent('waiting');
+    h.deviceIdHold = Completer<String?>();
+    try {
+      await FlutterAdto().flush().timeout(const Duration(seconds: 3));
+      expect(h.paths, contains('POST /api/v1/events'));
+    } finally {
+      h.deviceIdHold!.complete(null);
+    }
+  });
+
   group('values JSON cannot carry', () {
     test(
       'a revenue that is NaN or infinite tracks nothing and throws nothing',

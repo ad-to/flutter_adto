@@ -2347,7 +2347,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final generation = _consentGeneration;
     try {
       await _installBeforeEvents();
-      final deviceId = await _deviceIdForTelemetry();
+      if (!_sdkState.enabled || generation != _consentGeneration) {
+        return EventSendOutcome.retry;
+      }
+      final deviceId = await _guard(_deviceIdForTelemetry);
       // Collection turned off while this batch waited for the install
       // (up to 45 s): it must not go out after the user said no.
       if (!_sdkState.enabled || generation != _consentGeneration) {
@@ -2557,8 +2560,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   Future<void> setEnabled(bool enabled) async {
     _ensureInitialized();
-    final was = _sdkState.enabled;
-    await _sdkState.setEnabled(enabled);
+    final generation = _consentGeneration;
+    final saved = _sdkState.setEnabled(enabled);
     if (!enabled) {
       // Stop sending; queued events stay on the device, held link
       // reports are dropped (a later consent must not report them).
@@ -2566,9 +2569,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
       _parkedLinks.clear();
       _eventQueue.stop();
       _stopInstallRetries();
+      await saved;
       return;
     }
-    if (was) return;
+    if (!await saved || generation != _consentGeneration) return;
     _eventQueue.start(sender: _postEventsBatch);
     unawaited(_eventQueue.flush());
     unawaited(_loadSdkConfig());
