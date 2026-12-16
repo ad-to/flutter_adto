@@ -18,13 +18,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The first listener can subscribe after `initialize()`.** When no one is listening
+  to `onLinkClick`, the SDK holds the latest link for 60 seconds. Reading that link
+  with `getInitialLink()` clears it so the listener won't route it again.
 - **The launch link counts once.** Reading `getInitialLink()` and receiving the same link
-  from app_links now produce one click, one app open and one `onLinkClick` event, whichever
-  arrives first.
+  from app_links now produce one click and one app open, whichever arrives first.
+  An active `onLinkClick` listener receives one event.
 - **`initialize()` no longer waits for link resolution.** Incoming links have 4 seconds
   instead of 30 to resolve, including any custom-domain account lookup. If time runs out,
-  the app receives the link without `linkResolution`. Listen to `onLinkClick` before
-  calling `initialize()` because the event can arrive before or after it returns.
+  the app receives the link without `linkResolution`. The event can arrive before or
+  after `initialize()` returns.
 - **Links received during startup keep their arrival times and order.** The SDK listens
   from the start of `initialize()`. If the platform stalls while reading the launch link,
   the SDK releases waiting links after 1.5 seconds and still handles a late answer.

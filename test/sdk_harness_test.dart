@@ -280,6 +280,145 @@ void main() {
     expect(h.paths, contains('POST /api/v1/app-opens'));
   });
 
+  group('onLinkClick with no listener', () {
+    const launch = 'https://demo.adto.app/spring';
+    const later = 'https://demo.adto.app/summer';
+
+    Future<void> start() async {
+      h.initialLink = launch;
+      h.replayInitialLinkOnListen = true;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+    }
+
+    Future<List<AdtoLinkClick>> listen() async {
+      final clicks = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+      expect(clicks, isEmpty, reason: 'delivery stays asynchronous');
+      await pumpEventQueue();
+      await sub.cancel();
+      return clicks;
+    }
+
+    test('only the first late listener gets the launch link', () async {
+      await start();
+      final second = <AdtoLinkClick>[];
+      final first = listen();
+      final sub = FlutterAdto().onLinkClick.listen(second.add);
+      expect((await first).single.slug, 'spring');
+      expect(second, isEmpty);
+      await sub.cancel();
+      expect(await listen(), isEmpty);
+    });
+
+    test('a repeat after the early listener leaves is skipped', () async {
+      final clicks = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+      await start();
+      await sub.cancel();
+      expect(clicks.single.slug, 'spring');
+      h.emitLink(launch);
+      await h.settle();
+      expect(await listen(), isEmpty);
+    });
+
+    test('a held link expires after 60 seconds', () async {
+      var now = DateTime.utc(2026);
+      FlutterAdtoImpl.instance.linkNow = () => now;
+      await start();
+      now = now.add(const Duration(seconds: 60));
+      expect(await listen(), isEmpty);
+      expect((await FlutterAdto().getInitialLink())?.slug, 'spring');
+    });
+
+    test('a later tap on the same URL is a new click', () async {
+      var now = DateTime.utc(2026);
+      FlutterAdtoImpl.instance.linkNow = () => now;
+      await start();
+      final initial = await FlutterAdto().getInitialLink();
+      now = now.add(const Duration(seconds: 11));
+      h.emitLink(launch);
+      await h.settle();
+      final next = (await listen()).single;
+      expect(next.originalUrl, launch);
+      expect(next, isNot(same(initial)));
+    });
+
+    test('a new in-app tap gets its own 60 seconds', () async {
+      var now = DateTime.utc(2026);
+      FlutterAdtoImpl.instance.linkNow = () => now;
+      await start();
+      now = now.add(const Duration(seconds: 59));
+      final click = await FlutterAdto().handleUrl(later);
+      await pumpEventQueue();
+      now = now.add(const Duration(seconds: 59));
+      expect((await listen()).single, same(click));
+    });
+
+    test('a launch link read while resolving is not held afterwards', () async {
+      h.initialLink = launch;
+      final resolve = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path.startsWith('/api/v1/resolve/')) {
+          await resolve.future;
+        }
+        return null;
+      };
+      await FlutterAdto().initialize(config);
+      final initial = FlutterAdto().getInitialLink();
+      await pumpEventQueue();
+      resolve.complete();
+      expect((await initial)?.slug, 'spring');
+      await pumpEventQueue();
+      expect(await listen(), isEmpty);
+    });
+
+    test('replaying a parked report does not route its link again', () async {
+      await SdkStateStore().setEnabled(false);
+      await start();
+      expect(h.paths, isEmpty);
+      expect((await listen()).single.slug, 'spring');
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(h.paths, contains('POST /api/v1/clicks'));
+      expect(await listen(), isEmpty);
+    });
+
+    test('getInitialLink consumes the held click only once', () async {
+      await start();
+      final initial = await FlutterAdto().getInitialLink();
+      expect(initial?.slug, 'spring');
+      expect(await listen(), isEmpty);
+      expect(await FlutterAdto().getInitialLink(), same(initial));
+    });
+
+    test(
+      'reading the launch link leaves the latest tap for the listener',
+      () async {
+        await start();
+        h.emitLink(later);
+        await h.settle();
+        expect((await FlutterAdto().getInitialLink())?.slug, 'spring');
+        expect((await listen()).single.slug, 'summer');
+      },
+    );
+
+    test('errors and sensitive links do not replace a held click', () async {
+      await start();
+      h.emitLink('https://example.org/not-adto');
+      h.emitLink('$later?access_token=secret');
+      await h.settle();
+      expect((await listen()).single.slug, 'spring');
+    });
+
+    test('dispose drops a held click', () async {
+      await start();
+      final links = FlutterAdto().onLinkClick;
+      await FlutterAdto().dispose();
+      expect(await links.toList(), isEmpty);
+    });
+  });
+
   group('the launch link replayed on the stream', () {
     const launch = 'https://demo.adto.app/spring';
 

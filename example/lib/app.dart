@@ -52,9 +52,6 @@ class TrailsApp extends ChangeNotifier {
 
   Future<void> start({bool readAdId = false}) async {
     if (envApiKey.isEmpty) return;
-    // Subscribe before initialize: the link that opened the app is
-    // reported while it runs.
-    _subscriptions.add(adto.onLinkClick.listen(_onLink));
     // Fires again when a late signal (a store referrer that answered after
     // the registration, a link pasted with AdtoPasteButton) upgrades it.
     _subscriptions.add(adto.onAppInstalled.listen(_onVerdict));
@@ -71,6 +68,8 @@ class TrailsApp extends ChangeNotifier {
           advertisingIdProvider: readAdId ? AdtoAdId.provider : null,
         ),
       );
+      // The SDK holds the latest link for the first listener for 60 seconds.
+      _subscriptions.add(adto.onLinkClick.listen(_onLink));
       status = 'ready';
     } on AdtoError catch (e) {
       status = 'failed';

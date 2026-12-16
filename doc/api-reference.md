@@ -14,15 +14,15 @@ Everything below is exported by `package:flutter_adto/flutter_adto.dart`. Nullab
 
 | Member | Signature | Notes |
 |---|---|---|
-| `initialize` | `Future<void> initialize(AdtoConfig config)` | Once per process. Throws `configuration` when called twice; a failed call can be retried. Resolves after the cold-start link and, on the first launch, the install registration's first try (one that fails is tried again later in the session and on later launches). |
+| `initialize` | `Future<void> initialize(AdtoConfig config)` | Once per process. Throws `configuration` when called twice; a failed call can be retried. Starts handling the cold-start link without waiting for link resolution. On the first launch it waits for the install registration's first try (one that fails is tried again later in the session and on later launches). |
 | `dispose` | `Future<void> dispose()` | Cancels link listening and install retries, closes both streams, flushes the event queue (which can wait for an install try, as `flush` does), closes the HTTP client. The SDK cannot be initialized again afterwards. |
 
 ### Links
 
 | Member | Signature | Endpoint |
 |---|---|---|
-| `onLinkClick` | `Stream<AdtoLinkClick> get onLinkClick` | Broadcast stream. Emits for links opened while running and for the cold-start link. |
-| `getInitialLink` | `Future<AdtoLinkClick?> getInitialLink()` | The link that launched the app, consumed once per process; `null` without one or after a relaunch from the Android recents screen. |
+| `onLinkClick` | `Stream<AdtoLinkClick> get onLinkClick` | Broadcasts the launch link and later opens. With no listener, the SDK holds only the latest valid click for 60 seconds and delivers it once to the first listener, even after `initialize()` returns. |
+| `getInitialLink` | `Future<AdtoLinkClick?> getInitialLink()` | Returns the cached launch link, or `null` without one or after a relaunch from the Android recents screen. Reading a click still held for `onLinkClick` clears it from the stream. Repeated reads do not log another open. |
 | `handleUrl` | `Future<AdtoLinkClick?> handleUrl(String url)` | An AdTo link tapped inside the app's own UI (chat, feed), which the system never hands back to the app: routed like an incoming link (`onLinkClick` emits it once, `inApp: true`) and counted as an app open, not a click. `null` for a URL that is not an AdTo link, and for an authentication callback. |
 | `resolveLink` | `Future<AdtoLinkResolution> resolveLink(String username, String slug)` | `GET /api/v1/resolve/{username}/{slug}`, public, unsigned. |
 

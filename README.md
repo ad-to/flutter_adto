@@ -90,7 +90,9 @@ That's it. All other options are in the [API reference](doc/api-reference.md#adt
 
 ## Open links
 
-Listen **before** `initialize()` finishes, so you don't miss the link that opened the app.
+You can subscribe after `initialize()` returns. The SDK holds the link that opened
+the app for 60 seconds and delivers it once to the first listener. If several links
+arrive before you subscribe, you get the most recent one.
 
 ```dart
 adto.onLinkClick.listen((linkClick) {
@@ -98,14 +100,16 @@ adto.onLinkClick.listen((linkClick) {
   final route = linkClick.clickParams?.deepLink ?? linkClick.linkResolution?.deepLinkPath;
   if (route != null) _openRoute(route);
 });
-
-// The link that launched the app, for code that runs after the stream delivered it.
-final initialLink = await adto.getInitialLink();
 ```
 
-The link that launched the app is delivered once. The same URL arriving again within 10
-seconds is treated as a repeat and skipped, but a later tap on the same link is delivered
-again. If the user taps an AdTo link inside your app, pass it to `adto.handleUrl(url)`. More: [Handle links](https://docs.adto.app/sdk/initialize-and-handle-links/).
+You can also read the launch link with `await adto.getInitialLink()`. If the SDK is
+still holding that click, the first listener won't receive it again. Repeated reads
+return the cached click without logging another open. Route the click only once if
+you use both APIs.
+
+The SDK skips repeats of the same URL within 10 seconds and delivers later taps again.
+If the user taps an AdTo link inside your app, pass it to `adto.handleUrl(url)`.
+See [Handle links](https://docs.adto.app/sdk/initialize-and-handle-links/).
 
 ## Install attribution
 

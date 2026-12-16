@@ -139,7 +139,9 @@ abstract interface class FlutterAdto {
   /// Resolve a link by username and slug (public endpoint)
   Future<AdtoLinkResolution> resolveLink(String username, String slug);
 
-  /// Stream of incoming link clicks
+  /// Broadcasts incoming link clicks. With no listeners, the SDK holds the
+  /// latest valid click for 60 seconds and delivers it once to the first
+  /// listener, even if it subscribes after [initialize] returns.
   Stream<AdtoLinkClick> get onLinkClick;
 
   /// Stream of app install events
@@ -148,7 +150,9 @@ abstract interface class FlutterAdto {
   /// Get the current app install response (if available)
   AdtoAppInstallResponse? get currentAppInstall;
 
-  /// Get the initial link if app was opened via a link
+  /// Returns the launch link, or null if there was none. Repeated reads
+  /// reuse the cached click. Reading a click still held for [onLinkClick]
+  /// clears it so a late listener won't route it again.
   Future<AdtoLinkClick?> getInitialLink();
 
   /// An AdTo link tapped inside the app's own UI, such as a link in
