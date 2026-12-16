@@ -1,7 +1,5 @@
-import 'dart:collection';
-
 /// Decides whether an incoming link URL is a NEW open or a repeat delivery
-///. Replaces the earlier 10 s window for the cold-start link.
+/// of the same open.
 ///
 /// Two repeat shapes exist:
 ///  - the cold-start URL: delivered by `getInitialLink` AND `uriLinkStream`
@@ -25,15 +23,11 @@ class LinkDeduper {
   /// How long an identical stream delivery counts as the same open.
   final Duration window;
 
-  /// How many stream deliveries are remembered for the cold-start check.
-  static const int _maxDelivered = 100;
-
-  // app_links keeps the first platform link for the whole process,
-  // even after it falls out of both short-lived caches.
+  // app_links keeps the first platform link for the whole process.
+  // An in-app tap never becomes the platform's initial link.
   String? _firstStreamLink;
   final Set<String> _consumedInitial = <String>{};
   final Map<String, DateTime> _recent = <String, DateTime>{};
-  final LinkedHashSet<String> _delivered = LinkedHashSet<String>();
 
   /// Whether [key] (the URL) should be processed. [initial] marks the
   /// cold-start delivery (`getInitialLink`).
@@ -48,28 +42,16 @@ class LinkDeduper {
     if (initial) {
       if (!_consumedInitial.add(key)) return false; // once per process
       // The stream delivered it first: the same open.
-      if (_firstStreamLink == key ||
-          _delivered.contains(key) ||
-          _recent.containsKey(key)) {
+      if (_firstStreamLink == key || _recent.containsKey(key)) {
         return false;
       }
       _recent[key] = t;
       return true;
     }
     if (!inApp) _firstStreamLink ??= key;
-    _remember(key);
     if (_recent.containsKey(key)) return false; // echo inside the window
     _recent[key] = t;
     return true;
-  }
-
-  void _remember(String key) {
-    _delivered
-      ..remove(key)
-      ..add(key);
-    while (_delivered.length > _maxDelivered) {
-      _delivered.remove(_delivered.first);
-    }
   }
 
   /// Whether [key] was already consumed as the cold-start link.

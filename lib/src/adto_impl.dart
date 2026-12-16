@@ -444,20 +444,24 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   /// Start resolution immediately. Only emission waits for earlier links,
   /// so a slow launch link cannot route the app back after a later tap.
-  void _deliverLink(Uri uri, {required bool initial, DateTime? receivedAt}) {
-    if (!_initialized) return;
+  Future<AdtoLinkClick>? _deliverLink(
+    Uri uri, {
+    required bool initial,
+    DateTime? receivedAt,
+  }) {
+    if (!_initialized) return null;
     try {
-      if (isSensitiveUrl(uri)) return;
+      if (isSensitiveUrl(uri)) return null;
     } on FormatException {
       // Invalid UTF-8 in the query cannot be checked for auth tokens.
-      return;
+      return null;
     }
     final (processing, duplicate) = _processOnce(
       uri,
       initial: initial,
       receivedAt: receivedAt,
     );
-    if (duplicate) return;
+    if (duplicate) return processing;
     final previous = _linkDelivery;
     _linkDelivery = processing.then(
       (click) async {
@@ -479,6 +483,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         );
       },
     );
+    return processing;
   }
 
   /// Handle the cold-start link, then the links that arrived meanwhile.
@@ -1270,8 +1275,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     try {
       final initialUri = await _appLinks.getInitialLink().timeout(_auxTimeout);
       if (initialUri != null) {
-        if (isSensitiveUrl(initialUri)) return null;
-        return await _processOnce(initialUri, initial: true).$1;
+        // A host read may win the race with the first stream delivery.
+        return await _deliverLink(initialUri, initial: true);
       }
       return null;
     } catch (e) {

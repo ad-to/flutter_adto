@@ -400,6 +400,22 @@ void main() {
     },
   );
 
+  test(
+    'a platform link read just before its stream replay still emits once',
+    () async {
+      await FlutterAdto().initialize(config);
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      h.initialLink = 'https://demo.adto.app/late';
+      final initial = await FlutterAdto().getInitialLink();
+      h.emitLink(h.initialLink!);
+      await h.settle();
+      await sub.cancel();
+      expect(emitted.single, same(initial));
+      expect(h.paths.where((p) => p == 'POST /api/v1/clicks'), hasLength(1));
+    },
+  );
+
   test('held links follow the launch link even if it resolves last', () async {
     h.initialLink = 'https://demo.adto.app/spring';
     h.initialLinkHold = Completer<void>();

@@ -157,6 +157,24 @@ void main() {
       );
     });
 
+    test('an in-app tap does not consume a later platform launch', () {
+      final d = LinkDeduper();
+      final t = DateTime.utc(2026);
+      const link = 'https://demo.adto.app/spring';
+      expect(
+        d.shouldProcess(link, initial: false, inApp: true, now: t),
+        isTrue,
+      );
+      expect(
+        d.shouldProcess(
+          link,
+          initial: true,
+          now: t.add(const Duration(hours: 1)),
+        ),
+        isTrue,
+      );
+    });
+
     test('different URLs never collide', () {
       final d = LinkDeduper();
       expect(d.shouldProcess('a://u/s', initial: true), isTrue);
