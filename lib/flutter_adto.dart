@@ -196,6 +196,10 @@ abstract interface class FlutterAdto {
   /// `verificationData.serverVerificationData`): the server verifies Apple's
   /// signature and takes the transaction id, price and currency from it, so
   /// the purchase counts as store-verified.
+  ///
+  /// A [revenue] that is NaN or infinite is no amount: nothing is tracked
+  /// (a debug log says why). [metadata] is made JSON-safe as in
+  /// [trackEvent].
   Future<void> trackConversion({
     required double revenue,
     String? currency,
@@ -212,6 +216,11 @@ abstract interface class FlutterAdto {
   });
 
   /// Track a custom event.
+  ///
+  /// [data] is sent as JSON: a `DateTime` as its ISO-8601 UTC string, an
+  /// enum as its name, an object with `toJson()` as what that returns. NaN
+  /// and infinite numbers and any other object are left out (null inside a
+  /// list), so a value JSON cannot carry never throws or loses the event.
   Future<void> trackEvent(String eventName, {Map<String, dynamic>? data});
 
   /// Report a screen the app showed: the dashboard lists the screens
@@ -232,13 +241,15 @@ abstract interface class FlutterAdto {
   /// Turn all SDK collection off (false) or back on (true). The choice is
   /// persisted, so it holds across restarts until changed.
   ///
-  /// While disabled the SDK records nothing: no click or app-open reports, no
-  /// install registration, no late claims, no pasteboard reads, no device
-  /// pings, and new events are discarded (the queue is cleared when
-  /// disabling). Incoming links are still parsed and delivered to
-  /// [onLinkClick]. Enabling again registers the install if it never was:
-  /// the store referrer still attributes it deterministically, while the
-  /// fingerprint window may have passed.
+  /// While disabled the SDK sends nothing on its own: no click or app-open
+  /// reports, no install registration, no late claims, no pasteboard reads
+  /// and no device pings. Events you track are held in the on-disk queue for
+  /// up to 7 days, and incoming links are still parsed and delivered to
+  /// [onLinkClick], their click and open held in memory for this process.
+  /// Enabling again sends the held events, reports the held links and
+  /// registers the install if it never was: the store referrer still
+  /// attributes it deterministically, while the fingerprint window may have
+  /// passed. Events held longer than 7 days are dropped, never sent.
   Future<void> setEnabled(bool enabled);
 
   /// Whether collection is enabled (see [setEnabled]). True by default.

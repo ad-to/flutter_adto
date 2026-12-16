@@ -5,6 +5,48 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- **`setEnabled(false)` holds data instead of discarding it.** Events tracked while
+  collection is off stay on the device for up to 7 days, and links that open the app stay
+  in memory for this process; both are sent if the user turns collection back on. The
+  `setEnabled` documentation used to say new events were discarded and the queue cleared.
+- **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it
+  returns a click with an error instead.
+
+### Fixed
+
+- **The launch link counts once.** Reading `getInitialLink()` and receiving the same link
+  from app_links now produce one click, one app open and one `onLinkClick` event, whichever
+  arrives first.
+- **`initialize()` no longer waits for link resolution.** Incoming links have 4 seconds
+  instead of 30 to resolve, including any custom-domain account lookup. If time runs out,
+  the app receives the link without `linkResolution`. Listen to `onLinkClick` before
+  calling `initialize()` because the event can arrive before or after it returns.
+- **Links received during startup keep their arrival times and order.** The SDK listens
+  from the start of `initialize()`. If the platform stalls while reading the launch link,
+  the SDK releases waiting links after 1.5 seconds and still handles a late answer.
+- **Saving the event queue is atomic.** Writes run one at a time and replace the queue
+  file in one step, so an interrupted write leaves the previous file intact.
+- **A full queue no longer loses unsent events when a batch finishes.** Concurrent
+  flushes wait for the same send. A stalled device ID lookup no longer blocks delivery.
+- **Invalid event data no longer throws from `trackEvent` or `trackConversion`.**
+  Dates become ISO-8601 UTC strings, enums use their names and objects with `toJson()`
+  use its result. Unsupported values, including cycles and non-finite numbers, are
+  omitted or replaced by null in lists. A conversion with non-finite revenue is skipped.
+- **Pending requests respect changes to consent.** Event batches, link reports and device
+  pings check consent again after waiting for install or device details. Events tracked
+  while collection is off stay on the device for up to 7 days. Enabling collection
+  resumes delivery even if a previous flush was still waiting. A repeat `identify` while
+  collection is off is skipped instead of queued once per call.
+- **The saved SDK state is written atomically, one write at a time.** Two writes close
+  together, such as the install id and the launch link after consent, could leave a mixed
+  file and lose the consent choice, customer id and install id on the next launch.
+- **A link passed to `handleUrl` reaches `onLinkClick` after an earlier link that is still
+  resolving**, so a slow launch link cannot route the app back after a later tap.
+
 ## [1.4.1] - 2026-12-14
 
 ### Fixed
