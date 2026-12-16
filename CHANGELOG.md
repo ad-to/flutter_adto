@@ -9,29 +9,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- **A link that opens the app is counted once.** app_links replays the launch link on its
-  stream as soon as the SDK listens, so a cold start through a link logged two clicks and two
-  app opens and `onLinkClick` emitted twice. The replay now folds into the cold-start link.
-- **`initialize()` no longer waits for the cold-start link to be resolved,** and an incoming
-  link waits at most 4 seconds for its resolution instead of 30 before it reaches
-  `onLinkClick` without `linkResolution`. The click and the open are still reported at once.
-  `onLinkClick` may now emit the cold-start link after `initialize()` returns; listen before
-  calling it, as the README says.
-- **A link that arrives while `initialize()` runs is no longer lost.** The SDK listens for links
-  from the start of `initialize()` and handles them right after the cold-start link.
-- **The event queue survives the app being killed while it is saved.** The queue file was
-  emptied and written again on every event, so a kill at that moment lost every queued event,
-  and events tracked at the same time could overwrite each other. It is now written to a
-  temporary file that replaces it in one step, one write at a time. The file's format is
-  unchanged.
-- **A value JSON cannot carry no longer throws from `trackEvent` or `trackConversion`.** A
-  `DateTime` in `data` or `metadata` threw `JsonUnsupportedObjectError` into the app and the
-  event was lost. It is now sent as its ISO-8601 UTC string, an enum as its name and an object
-  with `toJson()` as what that returns; NaN, infinite numbers and other objects are left out.
-  A `revenue` that is NaN or infinite tracks nothing (a debug log says why).
-- **An event batch is no longer sent after `setEnabled(false)`.** A batch waiting for the
-  install registration (up to 45 seconds) was posted when the wait ended, even if collection had
-  been turned off meanwhile.
+- **The launch link counts once.** Reading `getInitialLink()` and receiving the same link
+  from app_links now produce one click, one app open and one `onLinkClick` event, whichever
+  arrives first.
+- **`initialize()` no longer waits for link resolution.** Incoming links have 4 seconds
+  instead of 30 to resolve, including any custom-domain account lookup. If time runs out,
+  the app receives the link without `linkResolution`. Listen to `onLinkClick` before
+  calling `initialize()` because the event can arrive before or after it returns.
+- **Links received during startup keep their arrival times and order.** The SDK listens
+  from the start of `initialize()`. If the platform stalls while reading the launch link,
+  the SDK releases waiting links after 1.5 seconds and still handles a late answer.
+- **Saving the event queue is atomic.** Writes run one at a time and replace the queue
+  file in one step, so an interrupted write leaves the previous file intact.
+- **A full queue no longer loses unsent events when a batch finishes.** Concurrent
+  flushes wait for the same send. A stalled device ID lookup no longer blocks delivery.
+- **Invalid event data no longer throws from `trackEvent` or `trackConversion`.**
+  Dates become ISO-8601 UTC strings, enums use their names and objects with `toJson()`
+  use its result. Unsupported values, including cycles and non-finite numbers, are
+  omitted or replaced by null in lists. A conversion with non-finite revenue is skipped.
+- **Pending requests respect changes to consent.** Event batches, link reports and device
+  pings check consent again after waiting for install or device details. Events tracked
+  while collection is off stay on the device for up to 7 days. Enabling collection
+  resumes delivery even if a previous flush was still waiting.
 
 ## [1.4.1] - 2026-12-14
 
