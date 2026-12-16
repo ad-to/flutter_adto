@@ -614,23 +614,20 @@ void main() {
           isNull,
         );
         expect(inApp?.slug, 'summer');
-        // Nothing is kept for a later consent.
-        expect(EventQueueService().pendingCount, 0);
+        expect(EventQueueService().pendingCount, greaterThanOrEqualTo(2));
       },
     );
 
     test(
-      'consent given: the install registers, the launch link is reported, events from then on go',
+      'consent given: the install registers, the held events go, the launch link is reported',
       () async {
         h.initialLink = 'https://demo.adto.app/spring';
         await FlutterAdto().initialize(waiting);
-        await FlutterAdto().trackEvent('before_consent');
+        await FlutterAdto().trackEvent('opened_cart');
         await h.settle();
         expect(h.paths, isEmpty);
 
         await FlutterAdto().setEnabled(true);
-        await FlutterAdto().trackEvent('opened_cart');
-        await FlutterAdto().flush();
         await h.settle();
         expect(h.paths, contains('POST /api/v1/app-installs'));
         expect(h.paths, contains('POST /api/v1/clicks'));
@@ -643,7 +640,6 @@ void main() {
               (e as Map)['event_name'],
         ];
         expect(names, contains('opened_cart'));
-        expect(names, isNot(contains('before_consent')));
         final click = h.requests.firstWhere(
           (r) => r.url.path == '/api/v1/clicks',
         );
@@ -651,59 +647,18 @@ void main() {
       },
     );
 
-    test('a revoke drops the held link report', () async {
-      h.initialLink = 'https://demo.adto.app/spring';
-      await FlutterAdto().initialize(waiting);
-      await FlutterAdto().setEnabled(false);
-      await FlutterAdto().setEnabled(true);
-      await h.settle();
-      expect(h.paths, isNot(contains('POST /api/v1/clicks')));
-      expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
-    });
-
     test(
-      'turning collection off clears the queue; events tracked while off are never sent',
+      'a revoke drops the held link report; held events stay for the next consent',
       () async {
-        await FlutterAdto().initialize(config);
-        await FlutterAdto().trackEvent('queued_before_opt_out');
+        h.initialLink = 'https://demo.adto.app/spring';
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().trackEvent('before_revoke');
         await FlutterAdto().setEnabled(false);
-        expect(EventQueueService().pendingCount, 0);
-        await FlutterAdto().trackEvent('after_opt_out');
-        await FlutterAdto().identify(customerId: 'cust-1', email: 'a@b.c');
-        expect(EventQueueService().pendingCount, 0);
-
         await FlutterAdto().setEnabled(true);
-        await FlutterAdto().flush();
         await h.settle();
-        final names = [
-          for (final r in h.requests.where(
-            (r) => r.url.path == '/api/v1/events',
-          ))
-            for (final e in (jsonDecode(r.body)['events'] as List))
-              (e as Map)['event_name'] ?? e['type'],
-        ];
-        expect(names, isNot(contains('queued_before_opt_out')));
-        expect(names, isNot(contains('after_opt_out')));
-        expect(names, isNot(contains('identify')));
-      },
-    );
-
-    test(
-      'a launch with collection off discards the events an earlier launch held',
-      () async {
-        await FlutterAdto().initialize(waiting);
-        await h.relaunch();
-        // What an SDK that held events while off left on the device.
-        await EventQueueService().enqueue({
-          'type': 'custom',
-          'event_name': 'held_by_an_earlier_version',
-        });
-        await h.relaunch();
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().setEnabled(true);
-        await FlutterAdto().flush();
-        await h.settle();
-        expect(h.paths, isNot(contains('POST /api/v1/events')));
+        expect(h.paths, isNot(contains('POST /api/v1/clicks')));
+        expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
+        expect(h.paths, contains('POST /api/v1/events'));
       },
     );
 

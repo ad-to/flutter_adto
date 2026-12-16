@@ -7,14 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## Unreleased
 
-### Changed
-
-- **Events tracked while collection is off are discarded, and `setEnabled(false)` clears the
-  queue,** as `setEnabled`'s documentation said. They used to be kept on the device and sent
-  after `setEnabled(true)`. This includes events tracked before consent when the app starts
-  with `AdtoConfig(enabled: false)`, and events an earlier version kept on the device while
-  collection was off, which the first launch with collection off discards.
-
 ### Fixed
 
 - **A link that opens the app is counted once.** app_links replays the launch link on its

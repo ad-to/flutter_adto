@@ -83,9 +83,9 @@ class AdtoConfig {
   /// Whether collection is on before the app has called
   /// `setEnabled` (default true). Pass false to wait for the user's
   /// consent: until `setEnabled(true)` the SDK makes no request of its own
-  /// and never reads the pasteboard, discards the events the app tracks,
-  /// and keeps the click and open of a link that opened the app to report
-  /// on consent. Links still reach `onLinkClick`. The app's `setEnabled`
+  /// and never reads the pasteboard, holds events on the device, and keeps
+  /// the click and open of a link that opened the app to report on
+  /// consent. Links still reach `onLinkClick`. The app's `setEnabled`
   /// choice is stored and wins over this value on every later launch.
   final bool enabled;
 
