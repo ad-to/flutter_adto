@@ -213,13 +213,23 @@ await adto.initialize(AdtoConfig(apiKey: 'adto_pub_your_sdk_key', enabled: false
 await adto.setEnabled(true);
 ```
 
-While collection is off, the SDK sends nothing on its own: events wait on the phone, and
-the install is registered once the user agrees. Calls your app makes itself, such as
-`createLink()`, still go out.
+Before the first answer, `enabled: false` queues events (including `identify`) on disk
+and holds the last 10 link reports in memory for this process. If the user agrees,
+`setEnabled(true)` sends the held reports and events. The queue drops events older
+than seven days when it flushes.
 
-`enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved
-on the phone and wins over `enabled` on every later launch. `setEnabled(false)` turns
-collection off again. More: [Events](https://docs.adto.app/sdk/events/) and
+**If the user declines or withdraws consent, call `await adto.setEnabled(false)`.**
+This clears queued events and held link reports, forgets the customer, last link open
+and previous screen, and ignores tracking and `identify` calls until you enable
+collection again. The choice survives restarts and overrides the starting value.
+Enabling again resumes collection and registers the install if needed. Call `identify`
+again if you want new events associated with a customer.
+
+In both cases, while collection is off the SDK makes no automatic requests or
+pasteboard reads. Links still reach `onLinkClick` without server resolution. Requests
+already sent can finish, and explicit calls such as `createLink()` still go out.
+
+See [Events](https://docs.adto.app/sdk/events/) and
 [Revenue](https://docs.adto.app/sdk/revenue/).
 
 ## Create links
@@ -259,7 +269,7 @@ Transparency prompt. If you want the advertising id, add
 [`flutter_adto_adid`](packages/flutter_adto_adid).
 
 You can turn each part off with `AdtoConfig.collect`, and `setEnabled(false)` stops
-everything. What to declare in the App Store and Play Store forms:
+automatic collection. What to declare in the App Store and Play Store forms:
 [Device data and privacy](https://docs.adto.app/sdk/device-data-and-privacy/).
 
 ## Testing

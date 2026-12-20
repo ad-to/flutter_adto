@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'sdk_storage.dart';
 
 /// Persisted SDK identity/preferences: the tenant's customer id set
-/// by `identify()` (stamped onto later events until `logout()`), the
+/// by `identify()` (stamped onto later events until logout or opt-out), the
 /// `enabled` flag (`setEnabled`) that stops all collection while false, the
 /// install id, the link that last opened the app, and the day of the last
 /// device ping.
@@ -79,6 +79,7 @@ class SdkStateStore {
   LastOpen? _lastOpen;
   String? _pingDay;
   Future<void>? _loading;
+  bool _loaded = false;
   Future<void> _writes = Future.value();
 
   /// Getters read the in-memory copy: call [load] (initialize does) first.
@@ -87,6 +88,9 @@ class SdkStateStore {
   /// Collection consent: the app's last `setEnabled` choice, which survives
   /// restarts; until it made one, [defaultEnabled] (`AdtoConfig.enabled`).
   bool get enabled => _enabled ?? defaultEnabled;
+
+  /// Only an explicit choice discards activity. A false default waits for it.
+  bool get denied => _enabled == false;
 
   /// `AdtoConfig.enabled`, set by initialize.
   bool defaultEnabled = true;
@@ -121,6 +125,7 @@ class SdkStateStore {
     _lastOpen = null;
     _pingDay = null;
     _loading = null;
+    _loaded = false;
     await _writes;
     _writes = Future.value();
     if (directoryProvider != null) {
@@ -128,6 +133,7 @@ class SdkStateStore {
       _file = File('${dir.path}/$_stateFileName');
       // A simulated restart keeps the file and leaves it for load() to read.
       if (simulateRestart) return;
+      _loaded = true;
       _loading = Future.value(); // the test dir starts empty by definition
       if (await _file!.exists()) {
         await _file!.delete();
@@ -145,7 +151,8 @@ class SdkStateStore {
 
   /// Read the persisted state once per process. Concurrent callers share
   /// one read, so a setter racing the first load can't be overwritten by it.
-  Future<void> load() => _loading ??= _read();
+  Future<void> load() =>
+      _loading ??= _read().whenComplete(() => _loaded = true);
 
   Future<void> _read() async {
     try {
@@ -167,7 +174,8 @@ class SdkStateStore {
   /// Set the customer id; [identifyKey] is the fingerprint of the identify
   /// event queued with it (null when none was queued, e.g. on logout).
   Future<void> setCustomerId(String? customerId, {String? identifyKey}) async {
-    await load();
+    if (!_loaded) await load();
+    if (denied) return;
     _customerId = customerId;
     _lastIdentify = identifyKey;
     await _persist();
@@ -175,9 +183,16 @@ class SdkStateStore {
 
   /// Compare and update together so overlapping calls see each other.
   Future<bool> setEnabled(bool enabled) async {
-    await load();
+    // After initialization the choice must take effect before the first
+    // await, including for a tracking call in the same event-loop turn.
+    if (!_loaded) await load();
     final changed = this.enabled != enabled;
     _enabled = enabled;
+    if (!enabled) {
+      _customerId = null;
+      _lastIdentify = null;
+      _lastOpen = null;
+    }
     await _persist();
     return changed;
   }
@@ -199,7 +214,8 @@ class SdkStateStore {
 
   /// Remember the link that just opened the app.
   Future<void> setLastOpen(LastOpen open) async {
-    await load();
+    if (!_loaded) await load();
+    if (denied) return;
     _lastOpen = open;
     await _persist();
   }

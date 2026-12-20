@@ -172,7 +172,7 @@ abstract interface class FlutterAdto {
   ///
   /// [customerId] is your user id; [name], [email] and [phone] are optional
   /// and stored server-side with the customer record. Later conversion and
-  /// custom events carry the id until [logout].
+  /// custom events carry the id until [logout] or an explicit opt-out.
   ///
   /// The first identify of a new [customerId] on a fresh install (≤ 30 days)
   /// is the customer's 'signup' lead — call it right after signup and login.
@@ -246,18 +246,21 @@ abstract interface class FlutterAdto {
   /// Flush queued events and forget the customer identity set by [identify].
   Future<void> logout();
 
-  /// Turn all SDK collection off (false) or back on (true). The choice is
-  /// persisted, so it holds across restarts until changed.
+  /// Save the collection choice across launches, overriding [AdtoConfig.enabled].
   ///
-  /// While disabled the SDK sends nothing on its own: no click or app-open
-  /// reports, no install registration, no late claims, no pasteboard reads
-  /// and no device pings. Events you track are held in the on-disk queue for
-  /// up to 7 days, and incoming links are still parsed and delivered to
-  /// [onLinkClick], their click and open held in memory for this process.
-  /// Enabling again sends the held events, reports the held links and
-  /// registers the install if it never was: the store referrer still
-  /// attributes it deterministically, while the fingerprint window may have
-  /// passed. Events held longer than 7 days are dropped, never sent.
+  /// Before the first choice, a false config value queues events (including
+  /// [identify]) on disk and holds the last 10 link reports in this process.
+  /// Choosing true sends them. A flush drops events older than seven days.
+  ///
+  /// Choosing false clears queued events and held reports, forgets the
+  /// customer, previous screen and last link open, and ignores tracking and
+  /// [identify] until enabled again. Choosing true resumes collection and
+  /// registers the install if needed. Call [identify] again to set a customer.
+  ///
+  /// While off, the SDK makes no automatic requests or pasteboard reads.
+  /// Parsed links still reach [onLinkClick] without server resolution.
+  /// Requests already sent can finish. Explicit calls such as [createLink]
+  /// and [resolveLink] still go out.
   Future<void> setEnabled(bool enabled);
 
   /// Whether collection is enabled (see [setEnabled]). True by default.

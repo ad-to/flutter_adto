@@ -527,8 +527,13 @@ void main() {
     });
 
     test('replaying a parked report does not route its link again', () async {
-      await SdkStateStore().setEnabled(false);
-      await start();
+      h.initialLink = launch;
+      await FlutterAdto().initialize(
+        const AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          enabled: false,
+        ),
+      );
       expect(h.paths, isEmpty);
       expect((await listen()).single.slug, 'spring');
       await FlutterAdto().setEnabled(true);
@@ -1163,18 +1168,165 @@ void main() {
     );
 
     test(
-      'a revoke keeps the held link report and held events for the next consent',
+      'denial clears pending and in-flight activity on disk and survives restart',
       () async {
-        h.initialLink = 'https://demo.adto.app/spring';
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().trackEvent('before_revoke');
-        await FlutterAdto().setEnabled(false);
+        final sdk = FlutterAdto();
+        await sdk.initialize(waiting);
+        await sdk.identify(customerId: 'before');
+        await sdk.trackEvent('before_revoke');
+        final identifying = sdk.identify(customerId: 'in-flight');
+        final screen = sdk.trackScreenView('private');
+        await sdk.setEnabled(false);
+        await Future.wait([identifying, screen]);
+        await sdk.identify(customerId: 'denied', email: 'denied@example.org');
+        await sdk.trackConversion(revenue: 2);
+        await sdk.trackScreenView('denied');
+        await sdk.trackEvent('denied');
+        expect(EventQueueService().pendingCount, 0);
+        expect(
+          await File('${h.dir.path}/.adto_event_queue.jsonl').readAsString(),
+          isEmpty,
+        );
+        expect(SdkStateStore().customerId, isNull);
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        expect(await FlutterAdto().isEnabled(), isFalse);
+        await FlutterAdto().identify(customerId: 'still-denied');
+        await FlutterAdto().trackEvent('still-denied');
         await FlutterAdto().setEnabled(true);
         await h.settle();
-        expect(h.paths, contains('POST /api/v1/clicks'));
-        expect(h.paths, contains('POST /api/v1/events'));
+        expect(h.paths, isNot(contains('POST /api/v1/events')));
+        expect(SdkStateStore().customerId, isNull);
       },
     );
+
+    test(
+      'an upgrade clears the queue left by an older opted-out SDK',
+      () async {
+        await File('${h.dir.path}/.adto_sdk_state.json').writeAsString(
+          jsonEncode({
+            'enabled': false,
+            'customer_id': 'legacy',
+            'last_identify': 'old-key',
+          }),
+        );
+        await EventQueueService().enqueue({
+          'type': 'custom',
+          'event_name': 'legacy',
+        });
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(h.paths, isNot(contains('POST /api/v1/events')));
+        expect(SdkStateStore().customerId, isNull);
+        expect(SdkStateStore().lastIdentify, isNull);
+      },
+    );
+
+    test(
+      'revocation forgets the customer, screen and open before fresh events',
+      () async {
+        h.initialLink = 'https://demo.adto.app/spring';
+        final sdk = FlutterAdto();
+        await sdk.initialize(config);
+        await sdk.identify(customerId: 'old');
+        await sdk.trackScreenView('old');
+        await sdk.setEnabled(false);
+        await sdk.trackScreenView('hidden');
+        await sdk.setEnabled(true);
+        await sdk.trackScreenView('new');
+        await sdk.flush();
+        final events = [
+          for (final r in h.requests.where(
+            (r) => r.url.path == '/api/v1/events',
+          ))
+            ...(jsonDecode(r.body)['events'] as List).cast<Map>(),
+        ];
+        expect(events.single['event_name'], 'new');
+        expect(events.single['customer_id'], isNull);
+        expect(events.single['metadata'], isNull);
+        expect(events.single['open_slug'], isNull);
+      },
+    );
+
+    test(
+      'a pending install read cannot send stale data after consent changes',
+      () async {
+        final started = Completer<void>();
+        final release = Completer<void>();
+        final init = FlutterAdto().initialize(
+          AdtoConfig(
+            apiKey: config.apiKey,
+            advertisingIdProvider: () async {
+              if (started.isCompleted) {
+                return const AdtoAdvertisingId(id: 'fresh');
+              }
+              started.complete();
+              await release.future;
+              return const AdtoAdvertisingId(id: 'old');
+            },
+          ),
+        );
+        await started.future;
+        await FlutterAdto().setEnabled(false);
+        await FlutterAdto().setEnabled(true);
+        release.complete();
+        await init;
+        final install = h.requests.singleWhere(
+          (r) => r.url.path == '/api/v1/app-installs',
+        );
+        expect(jsonDecode(install.body)['ad_id'], 'fresh');
+      },
+    );
+
+    test('opting out during install backoff cancels the next POST', () async {
+      final started = Completer<void>();
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/app-installs' || started.isCompleted) {
+          return null;
+        }
+        started.complete();
+        return http.Response('busy', 503, headers: {'retry-after': '1'});
+      };
+      final init = FlutterAdto().initialize(config);
+      await started.future;
+      await pumpEventQueue();
+      await FlutterAdto().setEnabled(false);
+      await init;
+      expect(
+        h.requests.where((r) => r.url.path == '/api/v1/app-installs'),
+        hasLength(1),
+      );
+    });
+
+    test('denial during replay cannot restore a parked report', () async {
+      h.initialLink = 'https://go.acme.app/spring';
+      await FlutterAdto().initialize(
+        AdtoConfig(
+          apiKey: config.apiKey,
+          enabled: false,
+          linkDomains: const ['go.acme.app'],
+        ),
+      );
+      final started = Completer<void>();
+      final release = Completer<void>();
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/sdk-config') return null;
+        if (!started.isCompleted) started.complete();
+        await release.future;
+        return http.Response('{"username":"acme"}', 200);
+      };
+      await FlutterAdto().setEnabled(true);
+      await started.future;
+      await FlutterAdto().setEnabled(false);
+      release.complete();
+      await h.settle();
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/clicks')));
+      expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
+    });
 
     test('the stored choice wins over the config on later launches', () async {
       await SdkStateStore().setEnabled(true);
@@ -1312,6 +1464,7 @@ void main() {
       await FlutterAdto().setEnabled(false);
       await FlutterAdto().trackEvent('held');
       await FlutterAdto().setEnabled(true);
+      await FlutterAdto().trackEvent('fresh');
       install.complete();
       await init;
       await flushing;
@@ -1321,7 +1474,7 @@ void main() {
       );
       expect(
         (jsonDecode(batch.body)['events'] as List).map((e) => e['event_name']),
-        ['before', 'held'],
+        ['fresh'],
       );
     },
   );
@@ -2502,6 +2655,35 @@ void main() {
         hasLength(1),
       );
     });
+
+    for (final code in [503, 401]) {
+      test(
+        'an install refused with $code cannot retry after opt-out',
+        () async {
+          final started = Completer<void>();
+          final release = Completer<void>();
+          h.answer = (r) async {
+            if (r.url.path != '/api/v1/app-installs' || started.isCompleted) {
+              return null;
+            }
+            started.complete();
+            await release.future;
+            return code == 503
+                ? http.Response('busy', 503, headers: {'retry-after': '0'})
+                : refused('stale_timestamp');
+          };
+          final init = FlutterAdto().initialize(config);
+          await started.future;
+          await FlutterAdto().setEnabled(false);
+          release.complete();
+          await init;
+          expect(
+            h.requests.where((r) => r.url.path == '/api/v1/app-installs'),
+            hasLength(1),
+          );
+        },
+      );
+    }
 
     test(
       'a link open refused for the clock is not sent again once collection is off',

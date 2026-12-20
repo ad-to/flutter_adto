@@ -128,10 +128,6 @@ class EventQueueService {
   /// Number of events currently queued (visible for tests/diagnostics).
   int get pendingCount => _queue.length;
 
-  /// Whether an event matching [test] is waiting in the queue.
-  bool hasQueued(bool Function(Map<String, Object?> event) test) =>
-      _queue.any(test);
-
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting
   int get droppedCount => _droppedEvents;
@@ -189,7 +185,10 @@ class EventQueueService {
   /// Queue one event. Oversized events, and events that are not JSON, are
   /// dropped (counted) and never throw to or block the caller. Triggers a
   /// flush once the threshold is reached.
-  Future<void> enqueue(Map<String, Object?> input) async {
+  Future<void> enqueue(
+    Map<String, Object?> input, {
+    bool deduplicateIdentify = false,
+  }) async {
     final event = {
       ...input,
       'client_event_id': input['client_event_id'] ?? uuidV4(),
@@ -208,6 +207,19 @@ class EventQueueService {
     final epoch = _epoch;
     await _ensureFile();
     if (epoch != _epoch) return;
+    // Pending consent has no durable identify fingerprint. Compare with
+    // the latest queued identity after loading, in the same turn as append.
+    if (deduplicateIdentify) {
+      final last =
+          _queue.reversed.where((e) => e['type'] == 'identify').firstOrNull;
+      if (last != null &&
+          last['customer_id'] == event['customer_id'] &&
+          last['name'] == event['name'] &&
+          last['email'] == event['email'] &&
+          last['phone'] == event['phone']) {
+        return;
+      }
+    }
     _queue.add(event);
     while (_queue.length > _maxQueueSize) {
       _queue.removeAt(0); // oldest events go first under pressure

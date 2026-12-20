@@ -5,14 +5,13 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [Unreleased]
 
 ### Changed
 
-- **`setEnabled(false)` holds data instead of discarding it.** Events tracked while
-  collection is off stay on the device for up to 7 days, and links that open the app stay
-  in memory for this process; both are sent if the user turns collection back on. The
-  `setEnabled` documentation used to say new events were discarded and the queue cleared.
+- `setEnabled(false)` discards queued events and held link reports, forgets the customer,
+  last open and previous screen, and ignores tracking and identity changes until enabled
+  again. Starting with `enabled: false` still holds activity until the first choice.
 - **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it
   returns a click with an error instead.
 
@@ -40,16 +39,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Dates become ISO-8601 UTC strings, enums use their names and objects with `toJson()`
   use its result. Unsupported values, including cycles and non-finite numbers, are
   omitted or replaced by null in lists. A conversion with non-finite revenue is skipped.
-- **Pending requests respect changes to consent.** Event batches, link reports and device
-  pings check consent again after waiting for install or device details. Events tracked
-  while collection is off stay on the device for up to 7 days. Enabling collection
-  resumes delivery even if a previous flush was still waiting. A repeat `identify` while
-  collection is off is skipped instead of queued once per call.
+- Install attempts, retries and clock corrections stop after opt-out. Event batches,
+  link reports and device pings recheck consent after waiting for device or install data.
+- While waiting for consent, switching from A to B and back to A credits A. Repeating
+  the latest identical `identify` after a restart no longer queues it twice.
 - **The saved SDK state is written atomically, one write at a time.** Two writes close
   together, such as the install id and the launch link after consent, could leave a mixed
   file and lose the consent choice, customer id and install id on the next launch.
-- **A link passed to `handleUrl` reaches `onLinkClick` after an earlier link that is still
-  resolving**, so a slow launch link cannot route the app back after a later tap.
+- In-app and platform links reach `onLinkClick` in arrival order even when the first
+  link takes longer to resolve.
 
 ## [1.4.1] - 2026-12-14
 
