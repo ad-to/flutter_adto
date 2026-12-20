@@ -2,7 +2,7 @@ name: flutter_adto
 description: AdTo for Flutter apps. Deep links that open the app, deferred deep links that
   survive the install, and install attribution. A Firebase Dynamic Links alternative.
 
-version: 1.4.1
+version: 1.5.0
 
 homepage: https://adto.app
 repository: https://github.com/ad-to/flutter_adto
