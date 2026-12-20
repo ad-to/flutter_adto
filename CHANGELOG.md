@@ -10,6 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - `identify()` takes an optional `gender` (`AdtoGender.female` or `AdtoGender.male`).
+- Custom implementations of `FlutterAdto`, including test fakes, must add `gender` to
+  `identify`.
 
 ### Changed
 
