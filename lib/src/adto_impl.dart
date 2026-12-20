@@ -2603,6 +2603,37 @@ final class FlutterAdtoImpl implements FlutterAdto {
     AdtoGender? gender,
   }) async {
     _ensureInitialized();
+    await _inIdentityOrder(
+      () => _identify(
+        customerId: customerId,
+        name: name,
+        email: email,
+        phone: phone,
+        gender: gender,
+      ),
+    );
+  }
+
+  /// The end of the identity changes (identify and logout) started so far.
+  Future<void> _identityChanges = Future.value();
+
+  /// Runs [change] after every earlier identify and logout has finished, so
+  /// overlapping calls take effect in the order they were made (a call waits
+  /// on the queue file before it records the customer). One that fails does
+  /// not stop the ones after it.
+  Future<void> _inIdentityOrder(Future<void> Function() change) {
+    final run = _identityChanges.then((_) => change());
+    _identityChanges = run.then((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  Future<void> _identify({
+    required String customerId,
+    String? name,
+    String? email,
+    String? phone,
+    AdtoGender? gender,
+  }) async {
     // Skip the event when the customer and fields match the last identify,
     // so apps can call this on every launch without duplicate rows. The key
     // of an identify without a gender is the one earlier versions wrote, so
@@ -2741,8 +2772,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   Future<void> logout() async {
     _ensureInitialized();
-    await _eventQueue.flush();
-    await _sdkState.setCustomerId(null);
+    await _inIdentityOrder(() async {
+      await _eventQueue.flush();
+      await _sdkState.setCustomerId(null);
+    });
   }
 
   @override

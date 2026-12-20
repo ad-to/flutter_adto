@@ -1462,6 +1462,79 @@ void main() {
     );
 
     test(
+      'overlapping identifies take effect in the order they were called',
+      () async {
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-a',
+          gender: AdtoGender.female,
+        );
+        // Not awaited one by one: a correction for A, then B signs in.
+        await Future.wait([
+          FlutterAdto().identify(customerId: 'cust-a', gender: AdtoGender.male),
+          FlutterAdto().identify(
+            customerId: 'cust-b',
+            gender: AdtoGender.female,
+          ),
+        ]);
+        expect(SdkStateStore().customerId, 'cust-b');
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(
+          identifyEvents().map((e) => '${e['customer_id']}:${e['gender']}'),
+          ['cust-a:f', 'cust-a:m', 'cust-b:f'],
+        );
+      },
+    );
+
+    test(
+      'a logout called while a correction waits for the queue still logs out',
+      () async {
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-a',
+          gender: AdtoGender.female,
+        );
+        await h.relaunch();
+        await FlutterAdto().initialize(waiting);
+        await Future.wait([
+          FlutterAdto().identify(customerId: 'cust-a', gender: AdtoGender.male),
+          FlutterAdto().logout(),
+        ]);
+        expect(SdkStateStore().customerId, isNull);
+      },
+    );
+
+    test('while collection is off, an expired identify in the queue does not '
+        'stand in for a repeat', () async {
+      await FlutterAdto().initialize(waiting);
+      await FlutterAdto().identify(
+        customerId: 'cust-1',
+        gender: AdtoGender.female,
+      );
+      await FlutterAdto().flush();
+      await h.relaunch();
+      // The queued identify is now 8 days old: the queue's 7 days are over.
+      final file = File('${h.dir.path}/.adto_event_queue.jsonl');
+      final queued = jsonDecode(file.readAsLinesSync().single) as Map;
+      queued['client_timestamp'] =
+          DateTime.now()
+              .toUtc()
+              .subtract(const Duration(days: 8))
+              .toIso8601String();
+      file.writeAsStringSync('${jsonEncode(queued)}\n');
+
+      await FlutterAdto().initialize(waiting);
+      await FlutterAdto().identify(
+        customerId: 'cust-1',
+        gender: AdtoGender.female,
+      );
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(identifyEvents().map((e) => e['gender']), ['f']);
+    });
+
+    test(
       'an identify an earlier version stored is still the last one',
       () async {
         // What the state file holds after identify(cust-1, name: 'Ada') on a

@@ -135,9 +135,12 @@ class EventQueueService {
     bool Function(Map<String, Object?> event) test,
   ) async {
     await _ensureFile();
+    // An expired event is dropped before the next send, so it does not
+    // count: a repeat of it must be queued, not skipped.
+    final cutoff = DateTime.now().subtract(eventTtl);
     for (var i = _queue.length - 1; i >= 0; i--) {
       final event = _queue[i];
-      if (test(event)) return event;
+      if (!_isExpired(event, cutoff) && test(event)) return event;
     }
     return null;
   }
@@ -274,15 +277,17 @@ class EventQueueService {
     }
   }
 
+  static bool _isExpired(Map<String, Object?> event, DateTime cutoff) {
+    final at = event['client_timestamp'];
+    final parsed = at is String ? DateTime.tryParse(at) : null;
+    return parsed != null && parsed.isBefore(cutoff);
+  }
+
   /// Drop events queued longer than [eventTtl] ago (counted as dropped).
   Future<void> _dropExpired() async {
     final cutoff = DateTime.now().subtract(eventTtl);
     final before = _queue.length;
-    _queue.removeWhere((event) {
-      final at = event['client_timestamp'];
-      final parsed = at is String ? DateTime.tryParse(at) : null;
-      return parsed != null && parsed.isBefore(cutoff);
-    });
+    _queue.removeWhere((event) => _isExpired(event, cutoff));
     final expired = before - _queue.length;
     if (expired > 0) {
       _droppedEvents += expired;
