@@ -15,8 +15,8 @@ import 'sdk_storage.dart';
 /// SDK's backup-excluded storage directory ([SdkStorage] — a
 /// restored backup must not resurrect another install's customer id),
 /// best-effort except when saving a denial. A file that exists but can't be
-/// read turns collection off and is left as it is (see
-/// [SdkStateStore.unreadable]).
+/// read, or that names no choice because it is damaged, turns collection off
+/// and is left as it is (see [SdkStateStore.unreadable]).
 /// The AdTo link that last opened the app, stamped on every later
 /// event so the server can credit a re-engagement.
 class LastOpen {
@@ -75,11 +75,23 @@ class SdkStateStore {
 
   static const String _stateFileName = '.adto_sdk_state.json';
 
+  /// Its presence records a logout made while the state could not be read.
+  static const String _logoutFileName = '.adto_logout.json';
+
+  /// The choice in a state file that no longer parses. A write cut short
+  /// keeps the start of what it was writing, so this is that write's choice.
+  static final RegExp _savedChoice = RegExp(r'"enabled"\s*:\s*(true|false)');
+
   File? _file;
   String? _customerId;
   bool? _enabled;
   bool _unreadable = false;
+  bool _corrupt = false;
+  bool _logoutPending = false;
   bool _legacyContext = false;
+
+  /// Moves on every [setEnabled], so a read that was under way can't undo it.
+  int _answers = 0;
   String? _installId;
   String? _lastIdentify;
   LastOpen? _lastOpen;
@@ -100,10 +112,13 @@ class SdkStateStore {
   /// be read and may be one. A false default waits for the choice instead.
   bool get denied => _unreadable || _enabled == false;
 
-  /// A state file exists but could not be read, so the saved choice is
-  /// unknown. Nothing is written over it until [setEnabled] gives a fresh
-  /// answer; the next app start reads it again.
+  /// A state file exists but its choice could not be read, so the saved
+  /// choice is unknown. Nothing is written over it until [setEnabled] gives a
+  /// fresh answer; the next app start, or [reload], reads it again.
   bool get unreadable => _unreadable;
+
+  /// [unreadable] because the file is damaged, not because reading it failed.
+  bool get corrupt => _unreadable && _corrupt;
 
   /// `AdtoConfig.enabled`, set by initialize.
   bool defaultEnabled = true;
@@ -133,6 +148,8 @@ class SdkStateStore {
     _customerId = null;
     _enabled = null;
     _unreadable = false;
+    _corrupt = false;
+    _logoutPending = false;
     _legacyContext = false;
     defaultEnabled = true;
     _installId = null;
@@ -150,8 +167,8 @@ class SdkStateStore {
       if (simulateRestart) return;
       _loaded = true;
       _loading = Future.value(); // the test dir starts empty by definition
-      if (await _file!.exists()) {
-        await _file!.delete();
+      for (final file in [_file!, await _logoutRef()]) {
+        if (await file.exists()) await file.delete();
       }
     }
   }
@@ -164,41 +181,112 @@ class SdkStateStore {
     return _file!;
   }
 
+  /// Beside the state file.
+  Future<File> _logoutRef() async {
+    final path = (await _fileRef()).path;
+    final folder = path.substring(0, path.length - _stateFileName.length);
+    return File('$folder$_logoutFileName');
+  }
+
   /// Read the persisted state once per process. Concurrent callers share
   /// one read, so a setter racing the first load can't be overwritten by it.
   Future<void> load() =>
       _loading ??= _read().whenComplete(() => _loaded = true);
 
-  Future<void> _read() async {
+  /// Read an [unreadable] state again. True if this read made it readable;
+  /// false if it still can't be read, or [setEnabled] answered first.
+  Future<bool> reload() async => _unreadable && await _read();
+
+  Future<bool> _read() async {
+    final answers = _answers;
+    var loggedOut = false;
     try {
       final file = await _fileRef();
+      loggedOut = await (await _logoutRef()).exists();
       // No exists() check first: it also answers false when the file can't
-      // be looked at, which must not pass for "nothing saved".
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map<String, dynamic> ||
-          (decoded.containsKey('enabled') && decoded['enabled'] is! bool)) {
-        _unreadable = true;
-        return;
-      }
-      _enabled = decoded['enabled'] as bool?;
-      if (denied) {
-        // Never restore customer context saved by older SDKs under denial.
-        _legacyContext =
-            decoded.containsKey('customer_id') ||
-            decoded.containsKey('last_identify') ||
-            decoded.containsKey('last_open');
-      } else {
-        _customerId = _string(decoded['customer_id']);
-        _lastIdentify = _string(decoded['last_identify']);
-        _lastOpen = LastOpen.fromJson(decoded['last_open']);
-      }
-      _installId = _string(decoded['install_id']);
-      _pingDay = _string(decoded['ping_day']);
+      // be looked at, which must not pass for "nothing saved". Bytes, so
+      // that text cut inside a character is damage, not a failed read.
+      final bytes = await file.readAsBytes();
+      if (answers != _answers) return false;
+      _restore(bytes, loggedOut: loggedOut || _logoutPending);
     } on PathNotFoundException {
       // Nothing saved.
+      if (answers != _answers) return false;
+      _unreadable = false;
     } catch (_) {
+      if (answers != _answers) return false;
       _unreadable = true;
+      _corrupt = false;
     }
+    if (_unreadable) {
+      // A logout the storage could not take when it was made.
+      if (_logoutPending) await _serialized(_writeLogout);
+      return false;
+    }
+    // Save the state without the customer who logged out.
+    if (loggedOut || _logoutPending) await _persist();
+    return true;
+  }
+
+  /// Take the state from [bytes], in one step so no caller sees half of it.
+  void _restore(List<int> bytes, {required bool loggedOut}) {
+    Object? decoded;
+    String text;
+    try {
+      text = utf8.decode(bytes);
+      decoded = jsonDecode(text);
+    } on FormatException {
+      text = utf8.decode(bytes, allowMalformed: true);
+      final match = _savedChoice.firstMatch(text);
+      _unreadable = match == null;
+      _corrupt = match == null;
+      if (match == null) return;
+      _enabled = match.group(1) == 'true';
+      // The damaged file may still hold the customer: rewrite it under a no.
+      _legacyContext = _enabled == false;
+      return;
+    }
+    if (decoded is! Map<String, dynamic> ||
+        (decoded.containsKey('enabled') && decoded['enabled'] is! bool)) {
+      _unreadable = true;
+      _corrupt = true;
+      return;
+    }
+    _unreadable = false;
+    _enabled = decoded['enabled'] as bool?;
+    if (denied) {
+      // Never restore customer context saved by older SDKs under denial.
+      _legacyContext =
+          decoded.containsKey('customer_id') ||
+          decoded.containsKey('last_identify') ||
+          decoded.containsKey('last_open');
+    } else {
+      if (!loggedOut) {
+        _customerId = _string(decoded['customer_id']);
+        _lastIdentify = _string(decoded['last_identify']);
+      }
+      _lastOpen = LastOpen.fromJson(decoded['last_open']);
+    }
+    _installId = _string(decoded['install_id']);
+    _pingDay = _string(decoded['ping_day']);
+  }
+
+  /// Record a logout made while the state is [unreadable]: the state file,
+  /// which holds the choice, is left alone. The next read that succeeds drops
+  /// the customer. If even this can't be written (no storage directory), it
+  /// is kept for this process.
+  Future<void> recordLogout() {
+    _logoutPending = true;
+    return _serialized(_writeLogout);
+  }
+
+  Future<void> _writeLogout() async {
+    try {
+      final marker = await _logoutRef();
+      final temp = File('${marker.path}.tmp');
+      await temp.writeAsString('{}', flush: true);
+      await temp.rename(marker.path);
+    } catch (_) {}
   }
 
   /// Remove pre-upgrade context without rewriting every saved denial.
@@ -224,6 +312,10 @@ class SdkStateStore {
     // await, including for a tracking call in the same event-loop turn.
     if (!_loaded) await load();
     final changed = this.enabled != enabled;
+    _answers++;
+    // After an unreadable read this writes a file without `install_id` or
+    // `ping_day`, which were never parsed. The install sentinel still has the
+    // install id, and the cost is at most one extra device ping.
     _unreadable = false;
     _enabled = enabled;
     // The atomic replacement records the denial without customer fields.
@@ -270,6 +362,14 @@ class SdkStateStore {
     await _persist();
   }
 
+  /// Run [action] after the writes already queued.
+  Future<void> _serialized(Future<void> Function() action) {
+    final done = _writes.then((_) => action());
+    // A failed denial must not poison subsequent writes.
+    _writes = done.catchError((Object _) {});
+    return done;
+  }
+
   /// Writes run one at a time, and each writes the state as it is when it
   /// runs, so the last one leaves the latest state. Each goes to a
   /// temporary file that is then renamed over the state file: the rename is
@@ -277,7 +377,7 @@ class SdkStateStore {
   /// never leave a mixed or truncated file that would lose the consent
   /// choice, the customer id or the install id.
   Future<void> _persist({bool denial = false}) {
-    final write = _writes.then((_) async {
+    return _serialized(() async {
       // The file may hold a denial this process could not read.
       if (_unreadable) return;
       try {
@@ -286,9 +386,6 @@ class SdkStateStore {
         if (denial) await _write(); // Retry once before reporting failure.
       }
     });
-    // A failed denial must not poison subsequent writes.
-    _writes = write.catchError((Object _) {});
-    return write;
   }
 
   Future<void> _write() async {
@@ -296,8 +393,9 @@ class SdkStateStore {
     final temp = File('${file.path}.tmp');
     await temp.writeAsString(
       jsonEncode({
-        if (!denied && _customerId != null) 'customer_id': _customerId,
+        // First, so that a damaged file is more likely to keep it.
         if (_enabled != null) 'enabled': _enabled,
+        if (!denied && _customerId != null) 'customer_id': _customerId,
         if (_installId != null) 'install_id': _installId,
         if (!denied && _lastIdentify != null) 'last_identify': _lastIdentify,
         if (!denied && _lastOpen != null) 'last_open': _lastOpen!.toJson(),
@@ -306,5 +404,12 @@ class SdkStateStore {
       flush: true,
     );
     await temp.rename(file.path);
+    // The saved state no longer names a customer who logged out.
+    _logoutPending = false;
+    try {
+      await (await _logoutRef()).delete();
+    } on FileSystemException {
+      // No logout was recorded.
+    }
   }
 }

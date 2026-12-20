@@ -17,7 +17,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   last open and previous screen, and ignores tracking and identity changes until enabled
   again. Starting with `enabled: false` still holds activity until the first choice.
 - If the saved choice can't be read, the SDK sends nothing until it can, or until the
-  app calls `setEnabled` again.
+  app calls `setEnabled` again. It reads again when the app comes back to the foreground
+  and at the next start, and prints one warning per start even without debug logging.
+  `isEnabled()` returns `false` meanwhile, and a `logout` is applied once the state can
+  be read.
+- A damaged state file that still names a choice is read as that choice. One that
+  doesn't, such as an empty file, keeps collection off until `setEnabled` is called:
+  apps with a consent manager should pass its answer at every start.
+- If the SDK's storage folder can't be found (on Android, `noBackupFilesDir`), it no
+  longer uses another folder. The saved choice counts as unreadable.
 - **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it
   returns a click with an error instead.
 

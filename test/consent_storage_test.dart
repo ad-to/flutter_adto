@@ -2,10 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_adto/flutter_adto.dart';
 import 'package:flutter_adto/src/services/event_queue_service.dart';
+import 'package:flutter_adto/src/services/install_state_store.dart';
+import 'package:flutter_adto/src/services/sdk_config_store.dart';
 import 'package:flutter_adto/src/services/sdk_state_store.dart';
+import 'package:flutter_adto/src/services/sdk_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 
 import 'sdk_harness_test.dart' show Harness;
 
@@ -20,6 +26,8 @@ void main() {
   late File queue;
 
   setUp(() async {
+    _LockableFile.locked = true;
+    _LockableFile.hold = null;
     h = Harness();
     await h.setUp();
     state = File('${h.dir.path}/.adto_sdk_state.json');
@@ -161,7 +169,8 @@ void main() {
     const link = 'https://demo.adto.app/spring';
     final savedDenial = jsonEncode({'enabled': false, 'install_id': 'kept'});
     final damaged = {
-      'truncated': '{"enabled":false',
+      'empty': '',
+      'cut before the choice': '{"enabled":fal',
       'not an object': '[false]',
       'enabled of the wrong type': '{"enabled":"false","customer_id":"old"}',
       'enabled null': '{"enabled":null}',
@@ -187,7 +196,7 @@ void main() {
           createFile:
               (path) =>
                   path == state.path
-                      ? _UnreadableFile(path)
+                      ? _LockableFile(Zone.root.run(() => File(path)))
                       : Zone.root.run(() => File(path)),
         );
 
@@ -306,6 +315,7 @@ void main() {
         await FlutterAdto().initialize(config);
         final blocked = await Directory('${queue.path}.tmp').create();
         await expectLater(FlutterAdto().setEnabled(true), storageError);
+        expect(SdkStateStore().unreadable, isTrue);
         await expectSilent();
         expect(await state.readAsString(), '{');
         await blocked.delete();
@@ -327,22 +337,406 @@ void main() {
       expect(h.paths, contains('POST /api/v1/app-installs'));
       expect(h.paths, contains('POST /api/v1/events'));
     });
+
+    /// Initializes as an app does, with debug logging off, and returns what
+    /// was printed.
+    Future<List<String>> start([AdtoConfig options = config]) async {
+      final printed = <String>[];
+      await runZoned(
+        () => FlutterAdto().initialize(options),
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => printed.add(line),
+        ),
+      );
+      await h.settle();
+      return printed;
+    }
+
+    File marker() => File('${h.dir.path}/.adto_logout.json');
+
+    String sentEvents() =>
+        h.requests
+            .where((r) => r.url.path == '/api/v1/events')
+            .map((r) => r.body)
+            .join();
+
+    final cutInACharacter = utf8.encode(
+      '{"enabled":false,"customer_id":"Ren\u00e9',
+    );
+    for (final MapEntry(key: name, value: bytes)
+        in {
+          'after it': utf8.encode(
+            '{"enabled":false,"customer_id":"old","install_',
+          ),
+          'inside a character': cutInACharacter.sublist(
+            0,
+            cutInACharacter.length - 1,
+          ),
+        }.entries) {
+      test('a truncated file that keeps a no ($name) is a denial', () async {
+        await leave('');
+        await state.writeAsBytes(bytes);
+        await h.relaunch();
+        expect(await start(), isEmpty);
+        await expectSilent();
+        expect(await queue.readAsString(), isEmpty);
+        // Rewritten, without the customer the damaged file still held.
+        expect(jsonDecode(await state.readAsString()), {'enabled': false});
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(sentEvents(), isNot(contains('old_event')));
+      });
+    }
+
+    test('a truncated file that keeps a yes is a yes', () async {
+      await leave('{ "enabled" : true,"customer_id":"old","install_');
+      await h.relaunch();
+      await start(const AdtoConfig(apiKey: key, enabled: false));
+      expect(await FlutterAdto().isEnabled(), isTrue);
+      await FlutterAdto().flush();
+      await h.settle();
+      expect(sentEvents(), contains('old_event'));
+    });
+
+    test('an empty file stays off, and says so on every start', () async {
+      await leave('');
+      for (var launch = 0; launch < 2; launch++) {
+        await h.relaunch();
+        final printed = await start();
+        expect(printed, hasLength(1));
+        expect(printed.single, startsWith('Warning:'));
+        expect(printed.single, contains('corrupt'));
+        await expectSilent();
+        expect(await state.readAsString(), isEmpty);
+        expect(await queue.readAsString(), leftover);
+      }
+    });
+
+    test('a read error is warned about with debug logging off', () async {
+      await leave(savedDenial);
+      await whileUnreadable(() async {
+        final printed = await start();
+        expect(printed, hasLength(1));
+        expect(printed.single, contains('could not be read'));
+      });
+    });
+
+    final savedCustomer = jsonEncode({
+      'enabled': true,
+      'customer_id': 'old-customer',
+      'last_identify': 'old-key',
+      'install_id': 'kept',
+    });
+
+    test(
+      'a logout while unreadable is applied at the next readable start',
+      () async {
+        await state.writeAsString(savedCustomer);
+        await whileUnreadable(() async {
+          await start();
+          await FlutterAdto().logout();
+          await FlutterAdto().identify(customerId: 'ignored');
+          expect(await state.readAsString(), savedCustomer);
+          expect(await marker().exists(), isTrue);
+        });
+        await h.relaunch();
+        await start();
+        expect(SdkStateStore().customerId, isNull);
+        expect(SdkStateStore().lastIdentify, isNull);
+        final saved = jsonDecode(await state.readAsString()) as Map;
+        expect(saved.keys, isNot(contains('customer_id')));
+        expect(saved.keys, isNot(contains('last_identify')));
+        expect(await marker().exists(), isFalse);
+        await FlutterAdto().trackEvent('after');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(sentEvents(), contains('after'));
+        expect(sentEvents(), isNot(contains('old-customer')));
+      },
+    );
+
+    test('a customer identified after a fresh answer is kept', () async {
+      await state.writeAsString(savedCustomer);
+      await whileUnreadable(() async {
+        await start();
+        await FlutterAdto().logout();
+        await FlutterAdto().setEnabled(true);
+        await FlutterAdto().identify(customerId: 'new-customer');
+        await h.settle();
+      });
+      expect(await marker().exists(), isFalse);
+      await h.relaunch();
+      await start();
+      expect(SdkStateStore().customerId, 'new-customer');
+    });
+
+    /// Starts while the state file is locked, as before the first unlock,
+    /// then runs [body] with the means to unlock it and return to the app.
+    Future<void> lockedStart(
+      Future<void> Function(Future<void> Function() comeBack) body,
+    ) async {
+      final file = _LockableFile(state);
+      await IOOverrides.runZoned(
+        () async {
+          await h.relaunch();
+          await start();
+          await body(() async {
+            final binding = TestWidgetsFlutterBinding.instance;
+            binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+            binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          });
+        },
+        createFile: (path) {
+          if (path == state.path) return file;
+          return Zone.root.run(() => File(path));
+        },
+      );
+    }
+
+    test('coming back reads again: a saved denial clears leftovers', () async {
+      await leave(savedDenial);
+      _LockableFile.locked = true;
+      await lockedStart((comeBack) async {
+        await comeBack();
+        await h.settle();
+        expect(await queue.readAsString(), leftover, reason: 'still locked');
+        _LockableFile.locked = false;
+        await comeBack();
+        await h.settle();
+        expect(await queue.readAsString(), isEmpty);
+        await expectSilent();
+        expect(SdkStateStore().unreadable, isFalse);
+      });
+    });
+
+    test('coming back reads again: a saved yes starts collecting', () async {
+      await leave(savedCustomer);
+      _LockableFile.locked = true;
+      await lockedStart((comeBack) async {
+        expect(h.paths, isEmpty);
+        _LockableFile.locked = false;
+        await comeBack();
+        await h.settle();
+        expect(await FlutterAdto().isEnabled(), isTrue);
+        expect(SdkStateStore().customerId, 'old-customer');
+        await FlutterAdto().trackEvent('new_event');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(h.paths, contains('POST /api/v1/app-installs'));
+        expect(sentEvents(), contains('old_event'));
+        expect(sentEvents(), contains('new_event'));
+      });
+    });
+
+    test('a logout made while coming back wins over the saved file', () async {
+      await leave(savedCustomer);
+      await lockedStart((comeBack) async {
+        _LockableFile.locked = false;
+        final read = _LockableFile.hold = Completer<void>();
+        await comeBack();
+        await pumpEventQueue();
+        final logout = FlutterAdto().logout();
+        read.complete();
+        await logout;
+        await h.settle();
+        expect(SdkStateStore().unreadable, isFalse);
+        expect(SdkStateStore().customerId, isNull);
+        expect(await state.readAsString(), isNot(contains('old-customer')));
+        expect(await marker().exists(), isFalse);
+      });
+    });
+
+    for (final MapEntry(key: name, value: choice)
+        in {'yes': savedCustomer, 'denial': savedDenial}.entries) {
+      test(
+        'coming back while an enable fails to clear leaves it off (a saved $name)',
+        () async {
+          await leave(choice);
+          await lockedStart((comeBack) async {
+            final blocked = await Directory('${queue.path}.tmp').create();
+            final enable = expectLater(
+              FlutterAdto().setEnabled(true),
+              storageError,
+            );
+            _LockableFile.locked = false;
+            await comeBack();
+            await enable;
+            await h.settle();
+            expect(await FlutterAdto().isEnabled(), isFalse);
+            expect(SdkStateStore().unreadable, isTrue);
+            expect(await state.readAsString(), choice);
+            expect(h.paths, isEmpty);
+            await blocked.delete();
+            await FlutterAdto().setEnabled(true);
+            await h.settle();
+            expect(await FlutterAdto().isEnabled(), isTrue);
+            expect(sentEvents(), isNot(contains('old_event')));
+          });
+        },
+      );
+    }
+
+    test('an opt-out made while coming back wins over a saved yes', () async {
+      await leave(savedCustomer);
+      _LockableFile.locked = true;
+      await lockedStart((comeBack) async {
+        _LockableFile.locked = false;
+        await comeBack();
+        await FlutterAdto().setEnabled(false);
+        await h.settle();
+        await expectSilent();
+        expect(jsonDecode(await state.readAsString())['enabled'], isFalse);
+      });
+    });
+
+    test('a failed discard on coming back blocks an enable', () async {
+      await leave(savedDenial);
+      _LockableFile.locked = true;
+      await lockedStart((comeBack) async {
+        final blocked = await Directory('${queue.path}.tmp').create();
+        _LockableFile.locked = false;
+        await comeBack();
+        await expectLater(FlutterAdto().setEnabled(true), storageError);
+        await expectSilent();
+        await blocked.delete();
+        await FlutterAdto().setEnabled(false);
+        expect(await queue.readAsString(), isEmpty);
+      });
+    });
+  });
+
+  group('an Android no-backup directory that is unknown', () {
+    const channel = MethodChannel('adto_device_identifiers');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    String? noBackup;
+    late Directory saved;
+
+    setUp(() async {
+      noBackup = null;
+      saved = await Directory(
+        '${h.dir.path}/no_backup/adto',
+      ).create(recursive: true);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => call.method == 'getNoBackupDirectory' ? noBackup : null,
+      );
+      // The folder an earlier version fell back to: nothing is saved there.
+      messenger.setMockMethodCallHandler(
+        paths,
+        (_) async => '${h.dir.path}/support',
+      );
+      // Every store resolves its file through SdkStorage.
+      SdkStorage.debugIsAndroid = true;
+      SdkStorage().overrideForTest(null);
+      await SdkStateStore().resetForTest();
+      await InstallStateStore().resetForTest();
+      await EventQueueService().resetForTest();
+      SdkConfigStore().resetForTest();
+    });
+    tearDown(() {
+      SdkStorage.debugIsAndroid = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(paths, null);
+    });
+
+    Future<void> comeBack() async {
+      noBackup = '${h.dir.path}/no_backup';
+      final binding = TestWidgetsFlutterBinding.instance;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await h.settle();
+    }
+
+    test('it is unreadable, not "nothing saved"', () async {
+      await File(
+        '${saved.path}/.adto_sdk_state.json',
+      ).writeAsString('{"enabled":false,"customer_id":"old"}');
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      await expectSilent();
+      expect(SdkStateStore().unreadable, isTrue);
+      await expectLater(FlutterAdto().setEnabled(true), storageError);
+      await comeBack();
+      expect(SdkStateStore().unreadable, isFalse);
+      await expectSilent();
+      expect(
+        jsonDecode(
+          await File('${saved.path}/.adto_sdk_state.json').readAsString(),
+        ),
+        {'enabled': false},
+      );
+    });
+
+    test('a saved yes collects once it is known', () async {
+      await File(
+        '${saved.path}/.adto_sdk_state.json',
+      ).writeAsString('{"enabled":true,"customer_id":"old"}');
+      await FlutterAdto().initialize(config);
+      await expectLater(FlutterAdto().setEnabled(true), storageError);
+      // Held in memory: there is nowhere to record it yet.
+      await FlutterAdto().logout();
+      await comeBack();
+      expect(SdkStateStore().customerId, isNull);
+      h.answer =
+          (request) async =>
+              request.url.path == '/api/v1/events'
+                  ? http.Response('', 503)
+                  : null;
+      await FlutterAdto().trackEvent('kept');
+      expect(
+        await File('${saved.path}/.adto_event_queue.jsonl').readAsString(),
+        contains('kept'),
+      );
+    });
+  });
+
+  test('the choice is written first', () async {
+    final sdk = FlutterAdto();
+    await sdk.initialize(config);
+    await sdk.identify(customerId: 'user-1');
+    await sdk.setEnabled(false);
+    await sdk.setEnabled(true);
+    await sdk.identify(customerId: 'user-2');
+    expect(await state.readAsString(), startsWith('{"enabled":true,'));
+    expect(await state.readAsString(), contains('user-2'));
   });
 }
 
-/// A state file that is there but cannot be read.
-class _UnreadableFile implements File {
-  _UnreadableFile(this.path);
+/// A state file that is there but cannot be read while [locked].
+class _LockableFile implements File {
+  _LockableFile(this._file);
+
+  static bool locked = true;
+
+  /// When set, a read that is allowed answers only once this completes.
+  static Completer<void>? hold;
+
+  final File _file;
 
   @override
-  final String path;
+  String get path => _file.path;
 
   @override
   Future<bool> exists() async => true;
 
+  void _check() {
+    if (locked) throw FileSystemException('Operation not permitted', path);
+  }
+
   @override
-  Future<String> readAsString({Encoding encoding = utf8}) async =>
-      throw FileSystemException('Operation not permitted', path);
+  Future<Uint8List> readAsBytes() async {
+    _check();
+    await hold?.future;
+    return _file.readAsBytes();
+  }
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) async {
+    _check();
+    return _file.readAsString(encoding: encoding);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -153,7 +153,15 @@ class EventQueueService {
     _queue.clear();
     // What an earlier launch left is discarded unread.
     _loading = Future.value();
-    _file ??= File('${(await SdkStorage().directory()).path}/$_queueFileName');
+    try {
+      _file ??= File(
+        '${(await SdkStorage().directory()).path}/$_queueFileName',
+      );
+    } catch (_) {
+      // Without a file nothing was deleted, and later events need one.
+      _loading = null;
+      rethrow;
+    }
     await _persist(clearing: true);
   }
 

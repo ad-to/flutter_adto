@@ -251,10 +251,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// same session reuses it instead of reading (and on iOS asking) again.
   Future<({_PastedLink? read, Future<_PastedLink?>? late})>? _clipboardRead;
 
-  /// Tries a failed install again when the app comes back.
-  late final _resumeObserver = _ResumeObserver(
-    () => unawaited(_retryInstall(force: true)),
-  );
+  /// Tries a failed install again, and reads an unreadable state again,
+  /// when the app comes back.
+  late final _resumeObserver = _ResumeObserver(_onResume);
 
   /// Post-install telemetry: durable event queue + persisted SDK
   /// state (customer id / opt-out). Events batch to POST /api/v1/events.
@@ -404,10 +403,16 @@ final class FlutterAdtoImpl implements FlutterAdto {
       _sdkState.defaultEnabled = config.enabled;
       if (_sdkState.unreadable) {
         // It may be a denial: send nothing, and keep what is on disk for a
-        // start that can read it.
-        _log(
-          'Warning: the saved collection choice could not be read. Collection '
-          'is off until a later start reads it or setEnabled is called.',
+        // read that succeeds. Printed with debug logging off too: an app that
+        // collects nothing needs to know why.
+        // ignore: avoid_print
+        print(
+          _sdkState.corrupt
+              ? 'Warning: the saved AdTo collection choice is corrupt. '
+                  'Collection is off until setEnabled is called.'
+              : 'Warning: the saved AdTo collection choice could not be read. '
+                  'Collection is off until it can be read or setEnabled is '
+                  'called.',
         );
       } else if (_sdkState.denied) {
         // The denial is already durable. Discard interrupted or legacy
@@ -2495,6 +2500,68 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
   }
 
+  // The read of an unreadable state under way, which an enable waits for.
+  Future<void>? _rereading;
+
+  /// Enables still deleting what an unreadable choice left. No read starts
+  /// meanwhile: a saved yes would turn collection on under an enable that
+  /// may yet fail.
+  int _enablesClearing = 0;
+
+  void _onResume() {
+    unawaited(_retryInstall(force: true));
+    if (_sdkState.unreadable && _enablesClearing == 0) {
+      _rereading ??= _rereadState().whenComplete(() => _rereading = null);
+    }
+  }
+
+  /// The saved choice could not be read (an iOS launch before the first
+  /// unlock can't): read it again and, if it can be now, do what a start that
+  /// read it does.
+  Future<void> _rereadState() async {
+    final generation = _consentGeneration;
+    try {
+      if (!await _sdkState.reload() || _config == null || !_initialized) return;
+      // An opt-out made meanwhile does its own discard.
+      if (generation != _consentGeneration) return;
+      if (_sdkState.denied) {
+        // As for an opt-out: an enable must not overtake a failed discard.
+        final cleanup = _optOut = _discardDeniedActivity();
+        await cleanup;
+        if (identical(_optOut, cleanup)) _optOut = null;
+        return;
+      }
+      unawaited(
+        _resumeCollection().catchError((Object e) {
+          _log('Collection could not start: $e');
+        }),
+      );
+    } catch (e) {
+      _log('The saved collection choice could not be applied: $e');
+    }
+  }
+
+  Future<void> _discardDeniedActivity() async {
+    try {
+      await _eventQueue.clear();
+      await _sdkState.clearLegacyContext();
+    } catch (_) {
+      throw AdtoError.configError(
+        'Could not clear activity saved before the opt-out',
+      );
+    }
+  }
+
+  /// The parts of [initialize] that were skipped while collection was off.
+  /// Each checks the choice itself.
+  Future<void> _resumeCollection() async {
+    await _loadSdkConfig();
+    if (_config == null) return;
+    await _startTelemetry();
+    await _trackAppInstallIfNeeded();
+    await _maybeLateClaim();
+  }
+
   /// Device id for telemetry, honoring the device tier: the install-flow
   /// cache first (no second channel read), else a fresh best-effort read.
   Future<String?> _deviceIdForTelemetry() async {
@@ -2783,6 +2850,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   Future<void> logout() async {
     _ensureInitialized();
+    // The customer can't be read, but must not come back once it can.
+    if (_sdkState.unreadable) return _sdkState.recordLogout();
     if (_sdkState.denied) return;
     final generation = _consentGeneration;
     await _eventQueue.flush();
@@ -2826,16 +2895,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (identical(_optOut, cleanup)) _optOut = null;
       return;
     }
+    if (_rereading != null) await _rereading;
     if (_optOut != null) await _optOut;
     if (generation != _consentGeneration) return;
     if (_sdkState.unreadable) {
       // The unread choice may have been a denial, so nothing queued before
       // this answer is sent. Cleared before the choice is saved: a process
       // killed in between must not send it on the next start.
+      _enablesClearing++;
       try {
         await _eventQueue.clear();
       } catch (_) {
         throw AdtoError.configError('Could not clear queued events');
+      } finally {
+        _enablesClearing--;
       }
       if (generation != _consentGeneration) return;
     }

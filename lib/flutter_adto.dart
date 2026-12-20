@@ -244,6 +244,8 @@ abstract interface class FlutterAdto {
   Future<void> flush();
 
   /// Flush queued events and forget the customer identity set by [identify].
+  /// While the saved choice can't be read (see [setEnabled]), the logout is
+  /// recorded and applied once it can.
   Future<void> logout();
 
   /// Save the collection choice across launches, overriding [AdtoConfig.enabled].
@@ -264,13 +266,21 @@ abstract interface class FlutterAdto {
   /// An unsaved choice may be lost on restart. With a saved denial,
   /// [initialize] retries cleanup before starting and throws if it fails.
   ///
-  /// If the saved choice exists but can't be read (a locked or damaged
-  /// file), collection is off until a later app start reads it or this is
-  /// called again. [initialize] does not throw for it: links still arrive,
-  /// tracking and [identify] are ignored, and nothing saved is sent, changed
-  /// or deleted. Calling this is a new answer. Either value discards the
-  /// events queued earlier; if true cannot delete them, it throws [AdtoError]
-  /// of type [AdtoErrorType.configuration] and collection stays off.
+  /// If the saved choice exists but can't be read (file protection, an I/O or
+  /// permission error, an unknown storage folder), collection is off. The SDK
+  /// reads again when the app comes back to the foreground and at the next
+  /// start. [initialize] does not throw for it: links still arrive, tracking
+  /// and [identify] are ignored, and nothing saved is sent, changed or
+  /// deleted. A damaged file that still names a choice is read as that choice;
+  /// one that doesn't, such as an empty file, keeps collection off until this
+  /// is called, so pass your consent manager's answer here at every start.
+  /// One warning per start is printed even without
+  /// [AdtoConfig.enableDebugLogging].
+  ///
+  /// Calling this over an unreadable choice is a new answer. Either value
+  /// discards the events queued earlier; if true cannot delete them, it throws
+  /// [AdtoError] of type [AdtoErrorType.configuration] and collection stays
+  /// off, so a later call tries again.
   ///
   /// While off, the SDK makes no automatic requests or pasteboard reads.
   /// Parsed links still reach [onLinkClick] without server resolution.
@@ -278,7 +288,9 @@ abstract interface class FlutterAdto {
   /// and [resolveLink] still go out.
   Future<void> setEnabled(bool enabled);
 
-  /// Whether collection is enabled (see [setEnabled]). True by default.
+  /// Whether collection is on: the choice saved by [setEnabled], else
+  /// [AdtoConfig.enabled] (true by default). False while the saved choice
+  /// can't be read.
   Future<bool> isEnabled();
 
   /// The install verdict: the cached first-launch response, re-pulled from

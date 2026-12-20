@@ -233,12 +233,25 @@ sending them and throws if cleanup still fails.
 Enabling again resumes collection and registers the install if needed. Call `identify`
 again if you want new events associated with a customer.
 
-**If the saved choice can't be read** (a locked or damaged file), the SDK sends
-nothing until a later app start reads it, or until the app calls `setEnabled` again.
-`initialize` does not throw for it: links still arrive, tracking and `identify` are
-ignored, and nothing saved is changed or deleted. A call to `setEnabled` is a new
-answer and discards the events queued earlier. If `setEnabled(true)` can't delete
-them, it throws an `AdtoError` of type `configuration` and collection stays off.
+**If the saved choice can't be read** (locked file protection, an I/O or permission
+error, or a storage folder the SDK can't find), collection is off. `initialize` does not
+throw for it: links still arrive, tracking and `identify` are ignored, and nothing saved
+is sent, changed or deleted. The SDK reads again when the app comes back to the
+foreground and at the next start, and applies what it finds. `isEnabled()` returns
+`false` meanwhile.
+
+A damaged file that still names a choice is read as that choice. One that doesn't, such
+as an empty file left by an interrupted write, keeps collection off on every start until
+`setEnabled` is called. **If you use a consent manager, pass its answer to `setEnabled`
+at every start**, so such a file doesn't leave a consenting user untracked.
+
+The SDK prints one warning per start in either case, even without `enableDebugLogging`.
+
+A call to `setEnabled` is a new answer and discards the events queued earlier. If
+`setEnabled(true)` can't delete them, it throws an `AdtoError` of type `configuration`
+and collection stays off; call it again later. A `logout` made meanwhile is recorded and
+applied once the saved state can be read. If the storage folder itself can't be found,
+it is kept only until the app's process ends.
 
 In both cases, while collection is off the SDK makes no automatic requests or
 pasteboard reads. Links still reach `onLinkClick` without server resolution. Requests
