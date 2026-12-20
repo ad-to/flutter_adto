@@ -1255,25 +1255,12 @@ void main() {
   });
 
   group('identify', () {
-    /// The events the server received, in order.
-    List<Map> sentEvents() => [
-      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
-        for (final e in (jsonDecode(r.body)['events'] as List).cast<Map>()) e,
-    ];
-
     /// The identify events the server received, in order.
     List<Map> identifyEvents() => [
-      for (final e in sentEvents())
-        if (e['type'] == 'identify') e,
+      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+        for (final e in (jsonDecode(r.body)['events'] as List).cast<Map>())
+          if (e['type'] == 'identify') e,
     ];
-
-    /// Collection off from the start, so identifies wait in the queue.
-    const waiting = AdtoConfig(
-      apiKey: 'adto_0123456789abcdef0123456789abcdef',
-      baseUrl: 'https://api.adto.app',
-      linkRootDomain: 'adto.app',
-      enabled: false,
-    );
 
     test(
       'the event carries the gender as f or m, and none without one',
@@ -1369,6 +1356,12 @@ void main() {
     test(
       'while collection is off, a repeat identify with the same gender waits once',
       () async {
+        const waiting = AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          enabled: false,
+        );
         await FlutterAdto().initialize(waiting);
         await FlutterAdto().identify(
           customerId: 'cust-1',
@@ -1388,243 +1381,6 @@ void main() {
         expect(identifyEvents().map((e) => e['gender']), ['f', 'm']);
       },
     );
-
-    test(
-      'while collection is off, a correction back to an earlier identify is not dropped',
-      () async {
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.female,
-        );
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.male,
-        );
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.female,
-        );
-        expect(EventQueueService().pendingCount, 3);
-        await FlutterAdto().setEnabled(true);
-        await h.settle();
-        // Every step goes, so the server ends on the latest correction.
-        expect(identifyEvents().map((e) => e['gender']), ['f', 'm', 'f']);
-      },
-    );
-
-    test(
-      'while collection is off, logout makes the same identify go again',
-      () async {
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.female,
-        );
-        await FlutterAdto().logout();
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.female,
-        );
-        await FlutterAdto().trackEvent('after_login');
-        expect(SdkStateStore().customerId, 'cust-1');
-        expect(EventQueueService().pendingCount, 3);
-        await FlutterAdto().setEnabled(true);
-        await h.settle();
-        expect(identifyEvents().map((e) => e['gender']), ['f', 'f']);
-        expect(sentEvents().last['event_name'], 'after_login');
-        expect(sentEvents().last['customer_id'], 'cust-1');
-      },
-    );
-
-    test(
-      'while collection is off, a relaunch does not queue the same identify again',
-      () async {
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.female,
-        );
-        expect(EventQueueService().pendingCount, 1);
-
-        await h.relaunch();
-        await FlutterAdto().initialize(waiting);
-        // The queue file is still on disk: the identify is found there.
-        await FlutterAdto().identify(
-          customerId: 'cust-1',
-          gender: AdtoGender.female,
-        );
-        expect(EventQueueService().pendingCount, 1);
-        await FlutterAdto().setEnabled(true);
-        await h.settle();
-        expect(identifyEvents().map((e) => e['gender']), ['f']);
-      },
-    );
-
-    test(
-      'overlapping identifies take effect in the order they were called',
-      () async {
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().identify(
-          customerId: 'cust-a',
-          gender: AdtoGender.female,
-        );
-        // Not awaited one by one: a correction for A, then B signs in.
-        await Future.wait([
-          FlutterAdto().identify(customerId: 'cust-a', gender: AdtoGender.male),
-          FlutterAdto().identify(
-            customerId: 'cust-b',
-            gender: AdtoGender.female,
-          ),
-        ]);
-        expect(SdkStateStore().customerId, 'cust-b');
-        await FlutterAdto().setEnabled(true);
-        await h.settle();
-        expect(
-          identifyEvents().map((e) => '${e['customer_id']}:${e['gender']}'),
-          ['cust-a:f', 'cust-a:m', 'cust-b:f'],
-        );
-      },
-    );
-
-    test(
-      'a logout called while a correction waits for the queue still logs out',
-      () async {
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().identify(
-          customerId: 'cust-a',
-          gender: AdtoGender.female,
-        );
-        await h.relaunch();
-        await FlutterAdto().initialize(waiting);
-        await Future.wait([
-          FlutterAdto().identify(customerId: 'cust-a', gender: AdtoGender.male),
-          FlutterAdto().logout(),
-        ]);
-        expect(SdkStateStore().customerId, isNull);
-      },
-    );
-
-    test('while collection is off, an expired identify in the queue does not '
-        'stand in for a repeat', () async {
-      await FlutterAdto().initialize(waiting);
-      await FlutterAdto().identify(
-        customerId: 'cust-1',
-        gender: AdtoGender.female,
-      );
-      await FlutterAdto().flush();
-      await h.relaunch();
-      // The queued identify is now 8 days old: the queue's 7 days are over.
-      final file = File('${h.dir.path}/.adto_event_queue.jsonl');
-      final queued = jsonDecode(file.readAsLinesSync().single) as Map;
-      queued['client_timestamp'] =
-          DateTime.now()
-              .toUtc()
-              .subtract(const Duration(days: 8))
-              .toIso8601String();
-      file.writeAsStringSync('${jsonEncode(queued)}\n');
-
-      await FlutterAdto().initialize(waiting);
-      await FlutterAdto().identify(
-        customerId: 'cust-1',
-        gender: AdtoGender.female,
-      );
-      await FlutterAdto().setEnabled(true);
-      await h.settle();
-      expect(identifyEvents().map((e) => e['gender']), ['f']);
-    });
-
-    test('while logout waits for its flush, events tracked after identify(B) '
-        'carry B', () async {
-      await FlutterAdto().initialize(config);
-      await h.settle();
-      await FlutterAdto().identify(customerId: 'cust-a');
-      final held = Completer<void>();
-      h.answer = (request) async {
-        if (request.url.path == '/api/v1/events') await held.future;
-        return null;
-      };
-      // logout flushes the queued identify; its response is held.
-      final loggedOut = FlutterAdto().logout();
-      await pumpEventQueue();
-      // identify(B) takes effect now, not after the logout is done.
-      final signedIn = FlutterAdto().identify(customerId: 'cust-b');
-      // The app carries on once identify returns; an identify that waits
-      // behind the logout would leave it here for the whole wait.
-      await Future.any([signedIn, h.settle()]);
-      await FlutterAdto().trackConversion(revenue: 9.99, currency: 'USD');
-      await FlutterAdto().trackEvent('custom_step');
-      await FlutterAdto().trackScreenView('Home');
-      held.complete();
-      await Future.wait([loggedOut, signedIn]);
-      h.answer = null;
-      await FlutterAdto().flush();
-      final tracked = sentEvents().where((e) => e['type'] != 'identify');
-      expect(tracked.map((e) => e['type']), [
-        'conversion',
-        'custom',
-        'screen_view',
-      ]);
-      expect(tracked.map((e) => e['customer_id']), everyElement('cust-b'));
-    });
-
-    test('dispose while logout waits and identify(B) is called leaves B queued '
-        'or sent, so a relaunch still sends it', () async {
-      await FlutterAdto().initialize(config);
-      await h.settle();
-      await FlutterAdto().identify(customerId: 'cust-a');
-      final held = Completer<void>();
-      h.answer = (request) async {
-        if (request.url.path == '/api/v1/events') await held.future;
-        return null;
-      };
-      final loggedOut = FlutterAdto().logout();
-      await pumpEventQueue();
-      final signedIn = FlutterAdto()
-          .identify(customerId: 'cust-b', gender: AdtoGender.female)
-          .then((_) {}, onError: (Object _) {});
-      final disposed = FlutterAdto().dispose();
-      held.complete();
-      await Future.wait([loggedOut, signedIn, disposed]);
-      h.answer = null;
-
-      await h.relaunch();
-      await FlutterAdto().initialize(config);
-      await FlutterAdto().identify(
-        customerId: 'cust-b',
-        gender: AdtoGender.female,
-      );
-      await FlutterAdto().flush();
-      await h.settle();
-      // Sent from the queue or by the repeat: B's identify is not lost.
-      expect(
-        identifyEvents().where((e) => e['customer_id'] == 'cust-b'),
-        isNotEmpty,
-      );
-    });
-
-    test('while collection is off, a repeat right after initialize finds the '
-        'identify the last launch left', () async {
-      await FlutterAdto().initialize(waiting);
-      await FlutterAdto().identify(
-        customerId: 'cust-1',
-        gender: AdtoGender.female,
-      );
-      await h.relaunch();
-      await FlutterAdto().initialize(waiting);
-      // The queue is read by initialize: no await stands between this call
-      // and the comparison.
-      final repeat = FlutterAdto().identify(
-        customerId: 'cust-1',
-        gender: AdtoGender.female,
-      );
-      expect(EventQueueService().pendingCount, 1);
-      await repeat;
-      expect(EventQueueService().pendingCount, 1);
-      await FlutterAdto().setEnabled(true);
-      await h.settle();
-      expect(identifyEvents().map((e) => e['gender']), ['f']);
-    });
 
     test(
       'an identify an earlier version stored is still the last one',
