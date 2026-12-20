@@ -1254,6 +1254,158 @@ void main() {
     });
   });
 
+  group('identify', () {
+    /// The identify events the server received, in order.
+    List<Map> identifyEvents() => [
+      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+        for (final e in (jsonDecode(r.body)['events'] as List).cast<Map>())
+          if (e['type'] == 'identify') e,
+    ];
+
+    test(
+      'the event carries the gender as f or m, and none without one',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-2',
+          gender: AdtoGender.male,
+        );
+        await FlutterAdto().identify(customerId: 'cust-3');
+        await FlutterAdto().flush();
+        await h.settle();
+        final events = identifyEvents();
+        expect(events.map((e) => e['customer_id']), [
+          'cust-1',
+          'cust-2',
+          'cust-3',
+        ]);
+        expect(events[0]['gender'], 'f');
+        expect(events[1]['gender'], 'm');
+        expect(events[2].containsKey('gender'), isFalse);
+      },
+    );
+
+    test(
+      'a repeat identify with the same gender is skipped; a changed one is sent',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.male,
+        );
+        await FlutterAdto().identify(customerId: 'cust-1');
+        await FlutterAdto().identify(customerId: 'cust-1');
+        await FlutterAdto().flush();
+        await h.settle();
+        final events = identifyEvents();
+        expect(events, hasLength(3));
+        expect(events[0]['gender'], 'f');
+        expect(events[1]['gender'], 'm');
+        expect(events[2].containsKey('gender'), isFalse);
+      },
+    );
+
+    test(
+      'the last identify keeps its gender over a relaunch; logout forgets it',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), hasLength(1));
+
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        // The same customer and fields as before the restart: skipped.
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), isEmpty);
+
+        // Logout forgets the last identify, so the same call goes again.
+        await FlutterAdto().logout();
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents().single['gender'], 'f');
+      },
+    );
+
+    test(
+      'while collection is off, a repeat identify with the same gender waits once',
+      () async {
+        const waiting = AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          enabled: false,
+        );
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.male,
+        );
+        expect(EventQueueService().pendingCount, 2);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(identifyEvents().map((e) => e['gender']), ['f', 'm']);
+      },
+    );
+
+    test(
+      'an identify an earlier version stored is still the last one',
+      () async {
+        // What the state file holds after identify(cust-1, name: 'Ada') on a
+        // version without the gender: its key is the same four fields.
+        File('${h.dir.path}/.adto_sdk_state.json').writeAsStringSync(
+          jsonEncode({
+            'customer_id': 'cust-1',
+            'last_identify': jsonEncode(['cust-1', 'Ada', null, null]),
+          }),
+        );
+        await SdkStateStore().resetForTest(
+          directoryProvider: () async => h.dir,
+          simulateRestart: true,
+        );
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(customerId: 'cust-1', name: 'Ada');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), isEmpty);
+      },
+    );
+  });
+
   test(
     'a batch waiting for the install is not sent once collection is turned off',
     () async {
