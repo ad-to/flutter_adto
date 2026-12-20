@@ -128,9 +128,19 @@ class EventQueueService {
   /// Number of events currently queued (visible for tests/diagnostics).
   int get pendingCount => _queue.length;
 
-  /// Whether an event matching [test] is waiting in the queue.
-  bool hasQueued(bool Function(Map<String, Object?> event) test) =>
-      _queue.any(test);
+  /// The most recent queued event matching [test], or null when none does.
+  /// Waits for the queue an earlier launch left to be read, so the answer
+  /// covers it too.
+  Future<Map<String, Object?>?> lastQueued(
+    bool Function(Map<String, Object?> event) test,
+  ) async {
+    await _ensureFile();
+    for (var i = _queue.length - 1; i >= 0; i--) {
+      final event = _queue[i];
+      if (test(event)) return event;
+    }
+    return null;
+  }
 
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting

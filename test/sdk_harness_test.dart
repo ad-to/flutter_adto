@@ -1255,12 +1255,25 @@ void main() {
   });
 
   group('identify', () {
+    /// The events the server received, in order.
+    List<Map> sentEvents() => [
+      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+        for (final e in (jsonDecode(r.body)['events'] as List).cast<Map>()) e,
+    ];
+
     /// The identify events the server received, in order.
     List<Map> identifyEvents() => [
-      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
-        for (final e in (jsonDecode(r.body)['events'] as List).cast<Map>())
-          if (e['type'] == 'identify') e,
+      for (final e in sentEvents())
+        if (e['type'] == 'identify') e,
     ];
+
+    /// Collection off from the start, so identifies wait in the queue.
+    const waiting = AdtoConfig(
+      apiKey: 'adto_0123456789abcdef0123456789abcdef',
+      baseUrl: 'https://api.adto.app',
+      linkRootDomain: 'adto.app',
+      enabled: false,
+    );
 
     test(
       'the event carries the gender as f or m, and none without one',
@@ -1356,12 +1369,6 @@ void main() {
     test(
       'while collection is off, a repeat identify with the same gender waits once',
       () async {
-        const waiting = AdtoConfig(
-          apiKey: 'adto_0123456789abcdef0123456789abcdef',
-          baseUrl: 'https://api.adto.app',
-          linkRootDomain: 'adto.app',
-          enabled: false,
-        );
         await FlutterAdto().initialize(waiting);
         await FlutterAdto().identify(
           customerId: 'cust-1',
@@ -1379,6 +1386,78 @@ void main() {
         await FlutterAdto().setEnabled(true);
         await h.settle();
         expect(identifyEvents().map((e) => e['gender']), ['f', 'm']);
+      },
+    );
+
+    test(
+      'while collection is off, a correction back to an earlier identify is not dropped',
+      () async {
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.male,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        expect(EventQueueService().pendingCount, 3);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        // Every step goes, so the server ends on the latest correction.
+        expect(identifyEvents().map((e) => e['gender']), ['f', 'm', 'f']);
+      },
+    );
+
+    test(
+      'while collection is off, logout makes the same identify go again',
+      () async {
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().logout();
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().trackEvent('after_login');
+        expect(SdkStateStore().customerId, 'cust-1');
+        expect(EventQueueService().pendingCount, 3);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(identifyEvents().map((e) => e['gender']), ['f', 'f']);
+        expect(sentEvents().last['event_name'], 'after_login');
+        expect(sentEvents().last['customer_id'], 'cust-1');
+      },
+    );
+
+    test(
+      'while collection is off, a relaunch does not queue the same identify again',
+      () async {
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        expect(EventQueueService().pendingCount, 1);
+
+        await h.relaunch();
+        await FlutterAdto().initialize(waiting);
+        // The queue file is still on disk: the identify is found there.
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        expect(EventQueueService().pendingCount, 1);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(identifyEvents().map((e) => e['gender']), ['f']);
       },
     );
 

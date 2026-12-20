@@ -2617,18 +2617,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (identifyKey == _sdkState.lastIdentify) return;
     // While collection is off the identify waits in the queue and the key is
     // not recorded (a held event can expire unsent), so skip a repeat that is
-    // already waiting there.
-    if (!_sdkState.enabled &&
-        _eventQueue.hasQueued(
-          (e) =>
-              e['type'] == 'identify' &&
-              e['customer_id'] == customerId &&
-              e['name'] == name &&
-              e['email'] == email &&
-              e['phone'] == phone &&
-              e['gender'] == gender?.wire,
-        )) {
-      return;
+    // already waiting there. Only the latest waiting identify counts: a repeat
+    // of one corrected since is a new event, not a duplicate. And only while
+    // this is still the current customer: logout forgets it, so the identify
+    // must go again to set it.
+    if (!_sdkState.enabled && _sdkState.customerId == customerId) {
+      final last = await _eventQueue.lastQueued((e) => e['type'] == 'identify');
+      if (last != null &&
+          last['customer_id'] == customerId &&
+          last['name'] == name &&
+          last['email'] == email &&
+          last['phone'] == phone &&
+          last['gender'] == gender?.wire) {
+        return;
+      }
     }
     await _sdkState.setCustomerId(
       customerId,

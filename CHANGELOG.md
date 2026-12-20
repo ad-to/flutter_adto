@@ -49,6 +49,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   while collection is off stay on the device for up to 7 days. Enabling collection
   resumes delivery even if a previous flush was still waiting. A repeat `identify` while
   collection is off is skipped instead of queued once per call.
+- **A repeat `identify` while collection is off is skipped only against the latest one
+  waiting.** A correction back to earlier values (`female → male → female`) is no longer
+  lost behind the correction; after `logout()` the same identify is queued again and
+  sets the customer id, instead of being skipped and leaving later events without one;
+  and after a relaunch the queue saved on disk is read before the comparison, so the
+  same identify is not sent twice.
 - **The saved SDK state is written atomically, one write at a time.** Two writes close
   together, such as the install id and the launch link after consent, could leave a mixed
   file and lose the consent choice, customer id and install id on the next launch.
