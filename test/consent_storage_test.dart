@@ -576,6 +576,144 @@ void main() {
       );
     }
 
+    /// Runs [body] with the queue's replacement waiting for [release].
+    Future<void> whileReplacingQueue(
+      Future<void> release,
+      Future<void> Function() body,
+    ) => IOOverrides.runZoned(
+      body,
+      createFile: (path) {
+        final file = Zone.root.run(() => File(path));
+        return path == '${queue.path}.tmp' ? _HeldFile(file, release) : file;
+      },
+    );
+
+    for (final readFirst in [true, false]) {
+      final order =
+          readFirst
+              ? 'given while a foreground read is under way'
+              : 'still clearing when the app comes back';
+      test('a yes $order deletes what was stored', () async {
+        await leave(savedCustomer);
+        await lockedStart((comeBack) async {
+          _LockableFile.locked = false;
+          final read = _LockableFile.hold = Completer<void>();
+          if (readFirst) {
+            await comeBack();
+            await pumpEventQueue();
+          }
+          final replace = Completer<void>();
+          await whileReplacingQueue(replace.future, () async {
+            final enable = FlutterAdto().setEnabled(true);
+            await pumpEventQueue();
+            if (!readFirst) await comeBack();
+            read.complete();
+            await h.settle();
+            expect(await FlutterAdto().isEnabled(), isFalse);
+            expect(h.paths, isEmpty, reason: 'the old events are still there');
+            replace.complete();
+            await enable;
+          });
+          await FlutterAdto().trackEvent('new_event');
+          await FlutterAdto().flush();
+          await h.settle();
+          expect(await FlutterAdto().isEnabled(), isTrue);
+          expect(sentEvents(), contains('new_event'));
+          expect(sentEvents(), isNot(contains('old_event')));
+        });
+      });
+    }
+
+    test(
+      'a yes given during a foreground read stays off if it cannot clear',
+      () async {
+        await leave(savedCustomer);
+        await lockedStart((comeBack) async {
+          _LockableFile.locked = false;
+          final read = _LockableFile.hold = Completer<void>();
+          await comeBack();
+          await pumpEventQueue();
+          final blocked = await Directory('${queue.path}.tmp').create();
+          final enable = expectLater(
+            FlutterAdto().setEnabled(true),
+            storageError,
+          );
+          await pumpEventQueue();
+          read.complete();
+          await enable;
+          await h.settle();
+          expect(await FlutterAdto().isEnabled(), isFalse);
+          expect(SdkStateStore().unreadable, isTrue);
+          expect(await state.readAsString(), savedCustomer);
+          expect(h.paths, isEmpty);
+          await blocked.delete();
+          await FlutterAdto().setEnabled(true);
+          await h.settle();
+          expect(await FlutterAdto().isEnabled(), isTrue);
+          expect(sentEvents(), isNot(contains('old_event')));
+        });
+      },
+    );
+
+    test(
+      'a storage folder that fails to resolve is not "nothing saved"',
+      () async {
+        await leave(savedDenial);
+        await h.relaunch();
+        var failed = false;
+        SdkStorage().overrideForTest(() async {
+          if (failed) return h.dir;
+          failed = true;
+          throw const PathNotFoundException(
+            'support',
+            OSError('No such file or directory', 2),
+          );
+        });
+        await SdkStateStore().resetForTest();
+        await start();
+        expect(failed, isTrue);
+        expect(h.paths, isEmpty);
+        expect(SdkStateStore().unreadable, isTrue);
+        expect(await state.readAsString(), savedDenial);
+        expect(await queue.readAsString(), leftover);
+        await expectSilent();
+        final binding = TestWidgetsFlutterBinding.instance;
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await h.settle();
+        expect(SdkStateStore().unreadable, isFalse);
+        expect(await queue.readAsString(), isEmpty);
+        await expectSilent();
+      },
+    );
+
+    for (final readable in [true, false]) {
+      test('a logout marker that exists() misses still logs out '
+          '(${readable ? 'it can be read' : 'it cannot be read'})', () async {
+        await state.writeAsString(savedCustomer);
+        await marker().writeAsString('{}');
+        final unseen = marker().path;
+        await IOOverrides.runZoned(
+          () async {
+            await h.relaunch();
+            await start();
+            await FlutterAdto().trackEvent('after');
+            await FlutterAdto().flush();
+            await h.settle();
+          },
+          createFile: (path) {
+            final file = Zone.root.run(() => File(path));
+            return path == unseen
+                ? _UnseenFile(file, readable: readable)
+                : file;
+          },
+        );
+        expect(sentEvents(), contains('after'));
+        expect(sentEvents(), isNot(contains('old-customer')));
+        expect(await state.readAsString(), isNot(contains('old-customer')));
+      });
+    }
+
     test('an opt-out made while coming back wins over a saved yes', () async {
       await leave(savedCustomer);
       _LockableFile.locked = true;
@@ -737,6 +875,57 @@ class _LockableFile implements File {
     _check();
     return _file.readAsString(encoding: encoding);
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A file whose replacement waits for [_release] before it is opened.
+class _HeldFile implements File {
+  _HeldFile(this._file, this._release);
+
+  final File _file;
+  final Future<void> _release;
+
+  @override
+  String get path => _file.path;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    await _release;
+    return _file.open(mode: mode);
+  }
+
+  @override
+  Future<File> rename(String newPath) => _file.rename(newPath);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A file that is there, though exists() answers false, as it does when the
+/// file system can't look at it.
+class _UnseenFile implements File {
+  _UnseenFile(this._file, {required this.readable});
+
+  final File _file;
+  final bool readable;
+
+  @override
+  String get path => _file.path;
+
+  @override
+  Future<bool> exists() async => false;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    if (!readable) throw FileSystemException('Operation not permitted', path);
+    return _file.readAsBytes();
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      _file.delete(recursive: recursive);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -16,13 +16,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opt-out discards queued events and held link reports, forgets the customer,
   last open and previous screen, and ignores tracking and identity changes until enabled
   again. Starting with `enabled: false` still holds activity until the first choice.
-- If the saved choice can't be read, the SDK sends nothing until it can, or until the
-  app calls `setEnabled` again. It reads again when the app comes back to the foreground
+- If the saved choice can't be read, the SDK sends nothing until it can, or until a
+  new `setEnabled` call succeeds. It reads again when the app comes back to the foreground
   and at the next start, and prints one warning per start even without debug logging.
   `isEnabled()` returns `false` meanwhile, and a `logout` is applied once the state can
   be read.
 - A damaged state file that still names a choice is read as that choice. One that
-  doesn't, such as an empty file, keeps collection off until `setEnabled` is called:
+  doesn't, such as an empty file, keeps collection off until a `setEnabled` call succeeds:
   apps with a consent manager should pass its answer at every start.
 - If the SDK's storage folder can't be found (on Android, `noBackupFilesDir`), it no
   longer uses another folder. The saved choice counts as unreadable.
@@ -53,6 +53,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Dates become ISO-8601 UTC strings, enums use their names and objects with `toJson()`
   use its result. Unsupported values, including cycles and non-finite numbers, are
   omitted or replaced by null in lists. A conversion with non-finite revenue is skipped.
+- Resolving a link, which is unsigned, is no longer sent again after a clock refusal.
 - Install attempts, retries and clock corrections stop after opt-out. Event batches,
   link reports and device pings recheck consent after waiting for device or install data.
 - While waiting for consent, switching from A to B and back to A credits A. Repeating

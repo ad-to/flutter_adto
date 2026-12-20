@@ -2710,6 +2710,38 @@ void main() {
     );
 
     test(
+      'resolving a link, which is unsigned, is not sent again for the clock',
+      () async {
+        final refusal = Completer<void>();
+        final turnedOff = Completer<void>();
+        h.answer = (r) async {
+          if (!r.url.path.startsWith('/api/v1/resolve/')) return null;
+          if (!refusal.isCompleted) refusal.complete();
+          await turnedOff.future;
+          return refused('stale_timestamp');
+        };
+        Iterable<http.Request> resolves() =>
+            h.requests.where((r) => r.url.path.startsWith('/api/v1/resolve/'));
+        h.initialLink = 'https://demo.adto.app/spring';
+        final init = FlutterAdto().initialize(config);
+        await refusal.future;
+        await FlutterAdto().setEnabled(false);
+        turnedOff.complete();
+        await init;
+        await h.settle();
+        expect(resolves(), hasLength(1));
+
+        // The app's own call, too: the server signs nothing to refuse here.
+        h.requests.clear();
+        await expectLater(
+          FlutterAdto().resolveLink('demo', 'summer'),
+          throwsA(isA<AdtoError>()),
+        );
+        expect(resolves(), hasLength(1));
+      },
+    );
+
+    test(
       'an event keeps the clock it was recorded on when the phone clock changes before it is sent',
       () async {
         var serverAhead = Duration.zero;

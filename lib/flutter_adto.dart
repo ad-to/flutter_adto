@@ -272,15 +272,17 @@ abstract interface class FlutterAdto {
   /// start. [initialize] does not throw for it: links still arrive, tracking
   /// and [identify] are ignored, and nothing saved is sent, changed or
   /// deleted. A damaged file that still names a choice is read as that choice;
-  /// one that doesn't, such as an empty file, keeps collection off until this
-  /// is called, so pass your consent manager's answer here at every start.
+  /// one that doesn't, such as an empty file, keeps collection off until a
+  /// call to this succeeds, so pass your consent manager's answer here at every start.
   /// One warning per start is printed even without
   /// [AdtoConfig.enableDebugLogging].
   ///
   /// Calling this over an unreadable choice is a new answer. Either value
   /// discards the events queued earlier; if true cannot delete them, it throws
   /// [AdtoError] of type [AdtoErrorType.configuration] and collection stays
-  /// off, so a later call tries again.
+  /// off, so a later call tries again. Until that deletion succeeds,
+  /// [identify] and tracking calls are ignored, including ones made after
+  /// this call.
   ///
   /// While off, the SDK makes no automatic requests or pasteboard reads.
   /// Parsed links still reach [onLinkClick] without server resolution.

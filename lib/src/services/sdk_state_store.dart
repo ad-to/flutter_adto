@@ -90,7 +90,7 @@ class SdkStateStore {
   bool _logoutPending = false;
   bool _legacyContext = false;
 
-  /// Moves on every [setEnabled], so a read that was under way can't undo it.
+  /// Moves on every answer, so a read that was under way can't undo it.
   int _answers = 0;
   String? _installId;
   String? _lastIdentify;
@@ -197,26 +197,39 @@ class SdkStateStore {
   /// false if it still can't be read, or [setEnabled] answered first.
   Future<bool> reload() async => _unreadable && await _read();
 
+  /// The app has answered, and the answer is still being applied: a read
+  /// under way changes nothing.
+  void supersedeRead() => _answers++;
+
   Future<bool> _read() async {
     final answers = _answers;
     var loggedOut = false;
+    var failed = false;
+    List<int>? bytes;
     try {
+      // A folder that can't be resolved is a failed read, whatever it
+      // throws: it says nothing about what is saved there.
       final file = await _fileRef();
-      loggedOut = await (await _logoutRef()).exists();
+      loggedOut = await _logoutRecorded();
       // No exists() check first: it also answers false when the file can't
       // be looked at, which must not pass for "nothing saved". Bytes, so
       // that text cut inside a character is damage, not a failed read.
-      final bytes = await file.readAsBytes();
-      if (answers != _answers) return false;
-      _restore(bytes, loggedOut: loggedOut || _logoutPending);
-    } on PathNotFoundException {
-      // Nothing saved.
-      if (answers != _answers) return false;
-      _unreadable = false;
+      try {
+        bytes = await file.readAsBytes();
+      } on PathNotFoundException {
+        // Nothing saved.
+      }
     } catch (_) {
-      if (answers != _answers) return false;
+      failed = true;
+    }
+    if (answers != _answers) return false;
+    if (failed) {
       _unreadable = true;
       _corrupt = false;
+    } else if (bytes == null) {
+      _unreadable = false;
+    } else {
+      _restore(bytes, loggedOut: loggedOut || _logoutPending);
     }
     if (_unreadable) {
       // A logout the storage could not take when it was made.
@@ -269,6 +282,19 @@ class SdkStateStore {
     }
     _installId = _string(decoded['install_id']);
     _pingDay = _string(decoded['ping_day']);
+  }
+
+  /// Whether a logout is recorded. The marker is read, not asked about:
+  /// exists() also answers false when it can't be looked at. Only a missing
+  /// one means no logout, so that the customer can't come back by mistake.
+  Future<bool> _logoutRecorded() async {
+    final marker = await _logoutRef();
+    try {
+      await marker.readAsBytes();
+    } on PathNotFoundException {
+      return false;
+    } catch (_) {}
+    return true;
   }
 
   /// Record a logout made while the state is [unreadable]: the state file,

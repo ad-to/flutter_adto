@@ -954,11 +954,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
     final http.Response response;
     try {
-      response = await _signedCall(
-        send,
-        timeout: timeout,
-        stillWanted: stillWanted,
-      );
+      // An unsigned call carries no time of the phone's: no clock retry.
+      response =
+          auth
+              ? await _signedCall(
+                send,
+                timeout: timeout,
+                stillWanted: stillWanted,
+              )
+              : await send().timeout(timeout);
     } on TimeoutException catch (e) {
       throw AdtoError.networkError('$failure: request timed out', cause: e);
     } catch (e) {
@@ -2500,12 +2504,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
   }
 
-  // The read of an unreadable state under way, which an enable waits for.
+  // The read of an unreadable state under way. An enable waits for it unless
+  // it has to clear first.
   Future<void>? _rereading;
 
-  /// Enables still deleting what an unreadable choice left. No read starts
-  /// meanwhile: a saved yes would turn collection on under an enable that
-  /// may yet fail.
+  /// Enables given over an unreadable choice that are still deleting what it
+  /// left. No read starts meanwhile: a saved yes would turn collection on
+  /// under an enable that may yet fail.
   int _enablesClearing = 0;
 
   void _onResume() {
@@ -2895,22 +2900,32 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (identical(_optOut, cleanup)) _optOut = null;
       return;
     }
-    if (_rereading != null) await _rereading;
-    if (_optOut != null) await _optOut;
-    if (generation != _consentGeneration) return;
-    if (_sdkState.unreadable) {
-      // The unread choice may have been a denial, so nothing queued before
-      // this answer is sent. Cleared before the choice is saved: a process
-      // killed in between must not send it on the next start.
+    // Settled as the call arrives: a yes over an unreadable choice deletes
+    // what was stored, even if a foreground read could answer meanwhile. That
+    // read, under way or not yet started, changes nothing.
+    final mustClear = _sdkState.unreadable;
+    if (mustClear) {
+      _sdkState.supersedeRead();
       _enablesClearing++;
-      try {
-        await _eventQueue.clear();
-      } catch (_) {
-        throw AdtoError.configError('Could not clear queued events');
-      } finally {
-        _enablesClearing--;
-      }
+    }
+    try {
+      // A read that already applied a saved denial may still be discarding.
+      if (!mustClear && _rereading != null) await _rereading;
+      if (_optOut != null) await _optOut;
       if (generation != _consentGeneration) return;
+      if (mustClear) {
+        // The unread choice may have been a denial, so nothing queued before
+        // this answer is sent. Cleared before the choice is saved: a process
+        // killed in between must not send it on the next start.
+        try {
+          await _eventQueue.clear();
+        } catch (_) {
+          throw AdtoError.configError('Could not clear queued events');
+        }
+        if (generation != _consentGeneration) return;
+      }
+    } finally {
+      if (mustClear) _enablesClearing--;
     }
     final changed = await _sdkState.setEnabled(true);
     if (!changed || generation != _consentGeneration) return;

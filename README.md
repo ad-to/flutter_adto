@@ -242,14 +242,15 @@ foreground and at the next start, and applies what it finds. `isEnabled()` retur
 
 A damaged file that still names a choice is read as that choice. One that doesn't, such
 as an empty file left by an interrupted write, keeps collection off on every start until
-`setEnabled` is called. **If you use a consent manager, pass its answer to `setEnabled`
+a `setEnabled` call succeeds. **If you use a consent manager, pass its answer to `setEnabled`
 at every start**, so such a file doesn't leave a consenting user untracked.
 
 The SDK prints one warning per start in either case, even without `enableDebugLogging`.
 
 A call to `setEnabled` is a new answer and discards the events queued earlier. If
 `setEnabled(true)` can't delete them, it throws an `AdtoError` of type `configuration`
-and collection stays off; call it again later. A `logout` made meanwhile is recorded and
+and collection stays off; call it again later. Until the old events are deleted, tracking
+and `identify` calls are ignored, including ones made after `setEnabled(true)`. A `logout` made meanwhile is recorded and
 applied once the saved state can be read. If the storage folder itself can't be found,
 it is kept only until the app's process ends.
 
