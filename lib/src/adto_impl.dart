@@ -2509,11 +2509,27 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// owes is [_optOut].
   Future<void>? _rereading;
 
+  /// The app came back while that read was under way: it may have been
+  /// refused before the file could be read, so one more follows it.
+  bool _rereadAgain = false;
+
   void _onResume() {
     unawaited(_retryInstall(force: true));
-    if (_sdkState.unreadable) {
-      _rereading ??= _rereadState().whenComplete(() => _rereading = null);
+    if (_sdkState.unreadable) _reread();
+  }
+
+  void _reread() {
+    if (_rereading != null) {
+      _rereadAgain = true;
+      return;
     }
+    _rereading = _rereadState().whenComplete(() {
+      _rereading = null;
+      final again = _rereadAgain;
+      _rereadAgain = false;
+      // reload() refuses once the app answered.
+      if (again && _initialized && _sdkState.unreadable) _reread();
+    });
   }
 
   /// The saved choice could not be read (an iOS launch before the first
@@ -2525,6 +2541,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
     try {
       final readable = await _sdkState.reload(
         onApplied: () {
+          // The unread choice may have been a denial, so no link that
+          // arrived meanwhile is reported, those still waiting behind the
+          // launch link included. Set before any of them can see the choice.
+          _discardReportsThrough = _linkArrivals;
           if (!_sdkState.denied || _config == null || !_initialized) return;
           // As for an opt-out: an enable must not overtake the discard, or a
           // failed one. Set as the denial takes effect, so that no answer can

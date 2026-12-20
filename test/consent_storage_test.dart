@@ -15,6 +15,11 @@ import 'package:http/http.dart' as http;
 
 import 'sdk_harness_test.dart' show Harness;
 
+bool _isLinkReport(String path) =>
+    path.contains('/resolve/') ||
+    path.contains('/clicks') ||
+    path.contains('/app-opens');
+
 void main() {
   const key = 'adto_0123456789abcdef0123456789abcdef';
   const config = AdtoConfig(apiKey: key);
@@ -28,6 +33,7 @@ void main() {
   setUp(() async {
     _LockableFile.locked = true;
     _LockableFile.hold = null;
+    _LockableFile.failAfter = null;
     h = Harness();
     await h.setUp();
     state = File('${h.dir.path}/.adto_sdk_state.json');
@@ -546,6 +552,30 @@ void main() {
       });
     });
 
+    test('one more read follows a refused one, however often the app came '
+        'back, and no more', () async {
+      await leave(savedCustomer);
+      await lockedStart((comeBack) async {
+        final read = Completer<void>();
+        _LockableFile.failAfter = read.future;
+        _LockableFile.reads = 0;
+        await comeBack();
+        await comeBack();
+        await comeBack();
+        await pumpEventQueue();
+        expect(_LockableFile.reads, 1);
+        read.complete();
+        await h.settle();
+        expect(_LockableFile.reads, 2);
+        expect(await FlutterAdto().isEnabled(), isFalse);
+        _LockableFile.failAfter = null;
+        _LockableFile.locked = false;
+        await comeBack();
+        await h.settle();
+        expect(await FlutterAdto().isEnabled(), isTrue);
+      });
+    });
+
     for (final MapEntry(key: name, value: choice)
         in {'yes': savedCustomer, 'denial': savedDenial}.entries) {
       test(
@@ -692,6 +722,73 @@ void main() {
       },
     );
 
+    test('a link buffered while unreadable is not reported once coming back '
+        'reads a saved yes', () async {
+      await leave(savedCustomer);
+      // The launch link read is slow, so stream links wait behind it.
+      h.initialLinkHold = Completer<void>();
+      h.initialLink = link;
+      final file = _LockableFile(state);
+      await IOOverrides.runZoned(
+        () async {
+          await h.relaunch();
+          final sdk = FlutterAdto();
+          final clicks = <AdtoLinkClick>[];
+          final sub = sdk.onLinkClick.listen(clicks.add);
+          final initialized = sdk.initialize(config);
+          await h.settle();
+          h.emitLink('https://demo.adto.app/summer');
+          await pumpEventQueue();
+          expect(await sdk.isEnabled(), isFalse);
+
+          _LockableFile.locked = false;
+          TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await h.settle();
+          expect(await sdk.isEnabled(), isTrue);
+          h.initialLinkHold!.complete();
+          await initialized;
+          await h.settle();
+          await sub.cancel();
+
+          expect(clicks.map((c) => c.slug), containsAll(['spring', 'summer']));
+          expect(h.paths.where(_isLinkReport), isEmpty);
+
+          // A link that arrives from here on is reported.
+          h.emitLink('https://demo.adto.app/autumn');
+          await h.settle();
+          expect(h.paths, contains('POST /api/v1/app-opens'));
+        },
+        createFile:
+            (path) =>
+                path == state.path ? file : Zone.root.run(() => File(path)),
+      );
+    });
+
+    test(
+      'coming back again during a read that fails reads once more',
+      () async {
+        await leave(savedCustomer);
+        await lockedStart((comeBack) async {
+          final read = Completer<void>();
+          _LockableFile.failAfter = read.future;
+          await comeBack();
+          await pumpEventQueue();
+          // Readable now, but the read under way was refused before.
+          _LockableFile.failAfter = null;
+          _LockableFile.locked = false;
+          await comeBack();
+          await pumpEventQueue();
+          expect(await FlutterAdto().isEnabled(), isFalse);
+          read.complete();
+          await h.settle();
+          expect(await FlutterAdto().isEnabled(), isTrue);
+          expect(SdkStateStore().customerId, 'old-customer');
+        });
+      },
+    );
+
     test(
       'a link that arrives while a yes is clearing is not reported',
       () async {
@@ -756,6 +853,74 @@ void main() {
         },
       );
     }
+
+    // Files that are odd to decode or to look into, as in the React Native
+    // SDK's table. The first batch names a no at the top level.
+    for (final saved in [
+      '\uFEFF{"nested":{"enabled":true},"enabled":false}',
+      '\uFEFF{"enabled":false}',
+      '\uFEFF\uFEFF{"enabled":false}',
+      '\n\uFEFF{"nested":{"enabled":true},"enabled":false}',
+      ' \r\n\t{"enabled":false}',
+      '{"nested":{"enabled":true},"enabled":false}x',
+      r'{"was":"a } \" \"enabled\":true","enabled":false,"cus',
+      '{"customer_id":"old","enabled":false,"las',
+      '{"enabled":false}{"enabled":true}',
+      '{"enabled":false}\u0000\u0000',
+    ]) {
+      test(
+        'only the top-level denial is taken from ${jsonEncode(saved)}',
+        () async {
+          await leave(saved);
+          await h.relaunch();
+          expect(await start(), isEmpty);
+          await expectSilent();
+          expect(await queue.readAsString(), isEmpty);
+        },
+      );
+    }
+
+    for (final MapEntry(key: name, value: bytes)
+        in {
+          for (final saved in [
+            '\uFEFF[{"enabled":true}]',
+            '\uFEFF"enabled":true',
+            '[{"enabled":true}]x',
+            '{"nested":{"enabled":true},"cus',
+            '{"nested":[{"enabled":true',
+            '{"was":"a } b","of":{"enabled":true}',
+            '{"enabled":1,"was":{"enabled":true}}x',
+            r'{"was":"\"enabled\":true',
+            '{"x":1}{"enabled":true}',
+            r'"{\"enabled\":true',
+          ])
+            jsonEncode(saved): utf8.encode(saved),
+          for (final bigEndian in [false, true])
+            'UTF-16 ${bigEndian ? 'BE' : 'LE'}': [
+              ...bigEndian ? [0xfe, 0xff] : [0xff, 0xfe],
+              for (final unit in '{"enabled":true}'.codeUnits)
+                ...bigEndian ? [0, unit] : [unit, 0],
+            ],
+        }.entries) {
+      test('no choice is taken from $name', () async {
+        await leave('');
+        await state.writeAsBytes(bytes);
+        await h.relaunch();
+        final printed = await start();
+        expect(printed.single, contains('corrupt'));
+        await expectSilent();
+        expect(await state.readAsBytes(), bytes);
+        expect(await queue.readAsString(), leftover);
+      });
+    }
+
+    test('a yes behind a byte-order mark is applied', () async {
+      await leave('\uFEFF{"enabled":true,"customer_id":"old"}');
+      await h.relaunch();
+      expect(await start(), isEmpty);
+      expect(await FlutterAdto().isEnabled(), isTrue);
+      expect(SdkStateStore().customerId, 'old');
+    });
 
     test('a bad byte does not let the wrong shape pass as a yes', () async {
       await leave('');
@@ -978,6 +1143,11 @@ class _LockableFile implements File {
   /// When set, a read that is allowed answers only once this completes.
   static Completer<void>? hold;
 
+  /// When set, a read fails, once this completes.
+  static Future<void>? failAfter;
+
+  static int reads = 0;
+
   final File _file;
 
   @override
@@ -992,6 +1162,12 @@ class _LockableFile implements File {
 
   @override
   Future<Uint8List> readAsBytes() async {
+    reads++;
+    final refused = failAfter;
+    if (refused != null) {
+      await refused;
+      throw FileSystemException('Operation not permitted', path);
+    }
     _check();
     await hold?.future;
     return _file.readAsBytes();

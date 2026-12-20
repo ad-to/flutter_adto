@@ -236,7 +236,8 @@ again if you want new events associated with a customer.
 **If the saved choice can't be read** (locked file protection, an I/O or permission
 error, or a storage folder the SDK can't find), collection is off. `initialize` does not
 throw for it: links still arrive, tracking and `identify` are ignored, and nothing saved
-is sent, changed or deleted. The SDK reads again when the app comes back to the
+is sent, changed or deleted. A link opened meanwhile is never reported, also after the
+choice has been read. The SDK reads again when the app comes back to the
 foreground (unless you have called `setEnabled` by then) and at the next start, and
 applies what it finds. `isEnabled()` returns
 `false` meanwhile.
@@ -250,11 +251,20 @@ at every start**, so such a file doesn't leave a consenting user untracked.
 The SDK prints one warning per start in either case, even without `enableDebugLogging`.
 
 A call to `setEnabled` is a new answer. When it succeeds, the events queued earlier
-have been discarded and are never sent. If `setEnabled(true)` can't delete them, or
-`setEnabled(false)` can't save the denial, it throws an `AdtoError` of type
-`configuration` and collection stays off in this process; call it again. Only a call
-that succeeds replaces what is stored: if the app ends before one does, the next launch
-reads the previous saved choice again, and a saved yes sends the events queued earlier.
+have been discarded and are never sent. Saving the choice and deleting those events
+are two separate steps:
+
+- `setEnabled(true)` deletes the events first and saves the yes after. If they can't
+  be deleted, it throws an `AdtoError` of type `configuration` and replaces nothing
+  stored. Once they are deleted it succeeds even if the yes can't be saved: collection
+  is on, and the next start reads the previous saved choice again.
+- `setEnabled(false)` saves the denial first and deletes the events after. It throws
+  the same error if either step fails. A denial that was saved stays saved, and the
+  next start deletes the events before anything else.
+
+After a failed call, collection stays off in this process; call it again. That lasts
+for this process only: if the app ends before a choice is saved, the next launch reads
+the previous saved choice again, and a saved yes sends the events still queued.
 Tracking and `identify` calls are ignored until the queue cleanup succeeds, including
 ones made after `setEnabled(true)`. A `logout` made meanwhile is recorded and
 applied once the saved state can be read. If the storage folder itself can't be found,

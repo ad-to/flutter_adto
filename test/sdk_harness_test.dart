@@ -40,6 +40,9 @@ class Harness {
   /// When set, getInitialLink answers only once this completes.
   Completer<void>? initialLinkHold;
 
+  /// The getInitialLink calls that are waiting for [initialLinkHold].
+  int initialLinkWaiting = 0;
+
   /// Whether the SDK listens to the link stream.
   bool get listeningToLinks => _linkSink != null;
   MockStreamHandlerEventSink? _linkSink;
@@ -135,7 +138,12 @@ class Harness {
       const MethodChannel('com.llfbandit.app_links/messages'),
       (call) async {
         if (call.method != 'getInitialLink') return null;
-        await initialLinkHold?.future;
+        final hold = initialLinkHold;
+        if (hold != null && !hold.isCompleted) {
+          initialLinkWaiting++;
+          await hold.future;
+          initialLinkWaiting--;
+        }
         return initialLink;
       },
     );

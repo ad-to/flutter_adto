@@ -61,6 +61,31 @@ class LastOpen {
 
 String? _string(Object? value) => value is String ? value : null;
 
+/// The top-level `enabled` of a state file that does not parse, or null. A
+/// write cut short keeps the start of what it was writing, so this is that
+/// write's choice. The text is walked, so that a key in a nested value or
+/// inside a string is never taken, and only an object is looked into.
+bool? _savedChoice(String text) {
+  if (!RegExp(r'^\s*\{').hasMatch(text)) return null;
+  // Each string (one cut short runs to the end) and bracket, in order.
+  final token = RegExp(r'"[^"\\]*(?:\\[\s\S][^"\\]*)*"?|[{}\[\]]');
+  final value = RegExp(r'\s*:\s*(true|false)');
+  var depth = 0;
+  for (final match in token.allMatches(text)) {
+    switch (match.group(0)) {
+      case '{' || '[':
+        depth++;
+      case '}' || ']':
+        // The object is over: what trails it is not part of it.
+        if (--depth == 0) return null;
+      case '"enabled"' when depth == 1:
+        final choice = value.matchAsPrefix(text, match.end)?.group(1);
+        if (choice != null) return choice == 'true';
+    }
+  }
+  return null;
+}
+
 /// A click id as the server writes it (`CLICK_ID_RE` in the server's
 /// util.ts), or null. A link's malformed `adto_click` is never kept
 /// or sent; the server once refused every event that named one.
@@ -77,10 +102,6 @@ class SdkStateStore {
 
   /// Its presence records a logout made while the state could not be read.
   static const String _logoutFileName = '.adto_logout.json';
-
-  /// The choice in a state file that no longer parses. A write cut short
-  /// keeps the start of what it was writing, so this is that write's choice.
-  static final RegExp _savedChoice = RegExp(r'"enabled"\s*:\s*(true|false)');
 
   File? _file;
   String? _customerId;
@@ -252,17 +273,20 @@ class SdkStateStore {
   /// Take the state from [bytes], in one step so no caller sees half of it.
   void _restore(List<int> bytes, {required bool loggedOut}) {
     // Leniently, so that a bad byte does not pass for text that doesn't parse:
-    // the choice is searched for only where the JSON itself is broken.
-    final text = utf8.decode(bytes, allowMalformed: true);
+    // the choice is searched for only where the JSON itself is broken. A
+    // byte-order mark is not part of it.
+    final text = utf8
+        .decode(bytes, allowMalformed: true)
+        .replaceFirst(RegExp('^\uFEFF+'), '');
     Object? decoded;
     try {
       decoded = jsonDecode(text);
     } on FormatException {
-      final match = _savedChoice.firstMatch(text);
-      _unreadable = match == null;
-      _corrupt = match == null;
-      if (match == null) return;
-      _enabled = match.group(1) == 'true';
+      final choice = _savedChoice(text);
+      _unreadable = choice == null;
+      _corrupt = choice == null;
+      if (choice == null) return;
+      _enabled = choice;
       // The damaged file may still hold the customer: rewrite it under a no.
       _legacyContext = _enabled == false;
       return;

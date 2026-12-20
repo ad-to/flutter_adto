@@ -17,15 +17,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opt-out discards queued events and held link reports, forgets the customer,
   last open and previous screen, and ignores tracking and identity changes until enabled
   again. Starting with `enabled: false` still holds activity until the first choice.
-- If the saved choice can't be read, the SDK sends nothing until it can, or until a
-  new `setEnabled` call succeeds. It reads again when the app comes back to the foreground
-  (unless `setEnabled` has been called) and at the next start, and prints one warning per
-  start even without debug logging. `isEnabled()` returns `false` meanwhile, and a
-  `logout` is applied once the state can be read. `setEnabled(true)` first deletes the
-  stored events: calls are ignored until the queue cleanup succeeds. Once it succeeds,
-  those events are never sent. If it fails, collection stays off until the app's process
-  ends or a later call succeeds: the next launch reads the previous saved choice again,
-  and a saved yes sends them.
+- If the saved choice can't be read, the SDK sends nothing until it can, or until a new
+  `setEnabled` call succeeds. It reads again when the app comes back to the foreground
+  (unless `setEnabled` has been called) and at the next start, and prints one warning
+  per start even without debug logging. `isEnabled()` returns `false` meanwhile, and a
+  `logout` is applied once the state can be read. A link opened meanwhile is never
+  reported. `setEnabled(true)` first deletes the stored events: calls are ignored until
+  the queue cleanup succeeds. Once it succeeds, those events are never sent. If it
+  fails, collection stays off until the app's process ends or a later call succeeds: the
+  next launch reads the previous saved choice again, and a saved yes sends them.
 - A state file cut short gives the choice it still names. One that names none (an empty
   file), or is valid JSON of the wrong shape, keeps collection off until a `setEnabled`
   call succeeds: apps with a consent manager should pass its answer at every start.
