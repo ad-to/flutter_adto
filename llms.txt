@@ -478,7 +478,7 @@ Factories: `AdtoError.apiError({required String message, required int statusCode
 
 ### AdtoErrorType
 
-`api` (HTTP error from the server), `network` (connectivity or the 30-second timeout), `configuration` (not initialized, initialized twice, failed initialization), `linkResolution` (a URL that is not an AdTo link, or link processing failed), `unknown` (reserved).
+`api` (HTTP error from the server), `network` (connectivity or the 30-second timeout), `configuration` (not initialized, initialized twice, failed initialization, or `setEnabled(false)` could not save the opt-out or clear stored activity), `linkResolution` (a URL that is not an AdTo link, or link processing failed), `unknown` (reserved).
 
 ## Widgets
 
