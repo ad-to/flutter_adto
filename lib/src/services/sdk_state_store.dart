@@ -14,7 +14,7 @@ import 'sdk_storage.dart';
 /// Same file-per-fact pattern as the install sentinel: a JSON file in the
 /// SDK's backup-excluded storage directory ([SdkStorage] — a
 /// restored backup must not resurrect another install's customer id),
-/// best-effort, never throws into app code.
+/// best-effort except when saving a denial.
 /// The AdTo link that last opened the app, stamped on every later
 /// event so the server can credit a re-engagement.
 class LastOpen {
@@ -74,6 +74,7 @@ class SdkStateStore {
   File? _file;
   String? _customerId;
   bool? _enabled;
+  bool _legacyContext = false;
   String? _installId;
   String? _lastIdentify;
   LastOpen? _lastOpen;
@@ -119,6 +120,7 @@ class SdkStateStore {
     _file = null;
     _customerId = null;
     _enabled = null;
+    _legacyContext = false;
     defaultEnabled = true;
     _installId = null;
     _lastIdentify = null;
@@ -160,15 +162,30 @@ class SdkStateStore {
       if (await file.exists()) {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is Map<String, dynamic>) {
-          _customerId = decoded['customer_id'] as String?;
           _enabled = decoded['enabled'] as bool?;
+          if (denied) {
+            // Never restore customer context saved by older SDKs under denial.
+            _legacyContext =
+                decoded.containsKey('customer_id') ||
+                decoded.containsKey('last_identify') ||
+                decoded.containsKey('last_open');
+          } else {
+            _customerId = decoded['customer_id'] as String?;
+            _lastIdentify = decoded['last_identify'] as String?;
+            _lastOpen = LastOpen.fromJson(decoded['last_open']);
+          }
           _installId = decoded['install_id'] as String?;
-          _lastIdentify = decoded['last_identify'] as String?;
-          _lastOpen = LastOpen.fromJson(decoded['last_open']);
           _pingDay = decoded['ping_day'] as String?;
         }
       }
     } catch (_) {}
+  }
+
+  /// Remove pre-upgrade context without rewriting every saved denial.
+  Future<void> clearLegacyContext() async {
+    if (!_legacyContext) return;
+    await _persist(denial: true);
+    _legacyContext = false;
   }
 
   /// Set the customer id; [identifyKey] is the fingerprint of the identify
@@ -188,12 +205,14 @@ class SdkStateStore {
     if (!_loaded) await load();
     final changed = this.enabled != enabled;
     _enabled = enabled;
+    // The atomic replacement records the denial without customer fields.
+    // Keep memory intact until that replacement succeeds.
+    await _persist(denial: !enabled);
     if (!enabled) {
       _customerId = null;
       _lastIdentify = null;
       _lastOpen = null;
     }
-    await _persist();
     return changed;
   }
 
@@ -236,28 +255,33 @@ class SdkStateStore {
   /// atomic, so two writes close together, or a process killed mid-write,
   /// never leave a mixed or truncated file that would lose the consent
   /// choice, the customer id or the install id.
-  Future<void> _persist() {
-    final write = _writes.then((_) => _write());
-    _writes = write;
+  Future<void> _persist({bool denial = false}) {
+    final write = _writes.then((_) async {
+      try {
+        await _write();
+      } catch (_) {
+        if (denial) await _write(); // Retry once before reporting failure.
+      }
+    });
+    // A failed denial must not poison subsequent writes.
+    _writes = write.catchError((Object _) {});
     return write;
   }
 
   Future<void> _write() async {
-    try {
-      final file = await _fileRef();
-      final temp = File('${file.path}.tmp');
-      await temp.writeAsString(
-        jsonEncode({
-          if (_customerId != null) 'customer_id': _customerId,
-          if (_enabled != null) 'enabled': _enabled,
-          if (_installId != null) 'install_id': _installId,
-          if (_lastIdentify != null) 'last_identify': _lastIdentify,
-          if (_lastOpen != null) 'last_open': _lastOpen!.toJson(),
-          if (_pingDay != null) 'ping_day': _pingDay,
-        }),
-        flush: true,
-      );
-      await temp.rename(file.path);
-    } catch (_) {}
+    final file = await _fileRef();
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(
+      jsonEncode({
+        if (!denied && _customerId != null) 'customer_id': _customerId,
+        if (_enabled != null) 'enabled': _enabled,
+        if (_installId != null) 'install_id': _installId,
+        if (!denied && _lastIdentify != null) 'last_identify': _lastIdentify,
+        if (!denied && _lastOpen != null) 'last_open': _lastOpen!.toJson(),
+        if (_pingDay != null) 'ping_day': _pingDay,
+      }),
+      flush: true,
+    );
+    await temp.rename(file.path);
   }
 }

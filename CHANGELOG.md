@@ -9,7 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
-- `setEnabled(false)` discards queued events and held link reports, forgets the customer,
+- `setEnabled(false)` stops collection immediately and saves the denial before cleanup.
+  It throws an `AdtoError` of type `configuration` if saving fails twice or queue cleanup
+  fails. Collection stays off in this process. Startup retries cleanup under a saved
+  denial and fails if cleanup cannot finish.
+- Opt-out discards queued events and held link reports, forgets the customer,
   last open and previous screen, and ignores tracking and identity changes until enabled
   again. Starting with `enabled: false` still holds activity until the first choice.
 - **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it

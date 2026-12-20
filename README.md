@@ -219,9 +219,17 @@ and holds the last 10 link reports in memory for this process. If the user agree
 than seven days when it flushes.
 
 **If the user declines or withdraws consent, call `await adto.setEnabled(false)`.**
-This clears queued events and held link reports, forgets the customer, last link open
-and previous screen, and ignores tracking and `identify` calls until you enable
-collection again. The choice survives restarts and overrides the starting value.
+Collection stops immediately. The SDK saves the denial before clearing queued events
+and held link reports. It forgets the customer, last link open and previous screen
+and ignores tracking and `identify` calls until you enable collection again.
+
+If saving fails twice or clearing the queue fails, the call throws an `AdtoError`
+of type `configuration`. Collection stays off in this process. Retry
+`await adto.setEnabled(false)` before enabling again. If the denial was never saved,
+the next launch may use the previous choice or the starting value. A saved denial
+overrides that value. On startup, `initialize` clears any leftover events without
+sending them and throws if cleanup still fails.
+
 Enabling again resumes collection and registers the install if needed. Call `identify`
 again if you want new events associated with a customer.
 

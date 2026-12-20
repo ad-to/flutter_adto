@@ -403,11 +403,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // Until the app chooses with setEnabled, the config decides.
       _sdkState.defaultEnabled = config.enabled;
       if (_sdkState.denied) {
-        // Older versions kept the queue and customer after an opt-out.
-        await Future.wait<void>([
-          _sdkState.setEnabled(false),
-          _eventQueue.clear(),
-        ]);
+        // The denial is already durable. Discard interrupted or legacy
+        // queues unread, before telemetry or any app calls can start.
+        await _eventQueue.clear();
+        await _sdkState.clearLegacyContext();
       }
 
       // Initialized before the app links are set up: the cold-start link is
@@ -2783,24 +2782,47 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (generation == _consentGeneration) await _sdkState.setCustomerId(null);
   }
 
+  // An enable must never overtake a denial, including one whose cleanup
+  // failed. A new explicit opt-out can retry the failed operation.
+  Future<void>? _optOut;
+
+  Future<void> _saveAndClear() async {
+    try {
+      await _sdkState.setEnabled(false);
+    } catch (_) {
+      throw AdtoError.configError('Could not save the collection opt-out');
+    }
+    _parkedLinks.clear();
+    _lastScreen = null;
+    _pendingPaste = null;
+    _clipboardRead = null;
+    try {
+      await _eventQueue.clear();
+    } catch (_) {
+      throw AdtoError.configError(
+        'Opt-out saved but could not clear queued events',
+      );
+    }
+  }
+
   @override
   Future<void> setEnabled(bool enabled) async {
     _ensureInitialized();
     final generation = _consentGeneration;
     if (!enabled || _sdkState.denied) _discardReportsThrough = _linkArrivals;
-    final saved = _sdkState.setEnabled(enabled);
     if (!enabled) {
       _consentGeneration++;
       _eventQueue.stop();
       _stopInstallRetries();
-      _parkedLinks.clear();
-      _lastScreen = null;
-      _pendingPaste = null;
-      _clipboardRead = null;
-      await Future.wait<void>([saved, _eventQueue.clear()]);
+      final cleanup = _optOut = _saveAndClear();
+      await cleanup;
+      if (identical(_optOut, cleanup)) _optOut = null;
       return;
     }
-    if (!await saved || generation != _consentGeneration) return;
+    if (_optOut != null) await _optOut;
+    if (generation != _consentGeneration) return;
+    final changed = await _sdkState.setEnabled(true);
+    if (!changed || generation != _consentGeneration) return;
     _eventQueue.start(sender: _postEventsBatch);
     unawaited(_eventQueue.flush());
     unawaited(_loadSdkConfig());

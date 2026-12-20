@@ -252,10 +252,17 @@ abstract interface class FlutterAdto {
   /// [identify]) on disk and holds the last 10 link reports in this process.
   /// Choosing true sends them. A flush drops events older than seven days.
   ///
-  /// Choosing false clears queued events and held reports, forgets the
+  /// Choosing false stops collection immediately and saves the denial before
+  /// clearing queued events and held reports. It forgets the
   /// customer, previous screen and last link open, and ignores tracking and
   /// [identify] until enabled again. Choosing true resumes collection and
   /// registers the install if needed. Call [identify] again to set a customer.
+  ///
+  /// Throws [AdtoError] of type [AdtoErrorType.configuration] if saving
+  /// the denial fails twice or clearing the queue fails. Collection stays
+  /// off in this process. Retry `setEnabled(false)` before enabling again.
+  /// An unsaved choice may be lost on restart. With a saved denial,
+  /// [initialize] retries cleanup before starting and throws if it fails.
   ///
   /// While off, the SDK makes no automatic requests or pasteboard reads.
   /// Parsed links still reach [onLinkClick] without server resolution.

@@ -154,7 +154,7 @@ class EventQueueService {
     // What an earlier launch left is discarded unread.
     _loading = Future.value();
     _file ??= File('${(await SdkStorage().directory()).path}/$_queueFileName');
-    await _persist();
+    await _persist(clearing: true);
   }
 
   /// Load persisted events once per process. Concurrent callers share one
@@ -299,12 +299,14 @@ class EventQueueService {
   /// previous queue whole instead of a truncated file. Writes run one at
   /// a time and each writes the queue as it is when it runs, so the last
   /// one leaves the latest queue.
-  Future<void> _persist() {
+  Future<void> _persist({bool clearing = false}) {
     final file = _file;
     if (file == null) return Future.value();
     final write = _writes.then((_) => _write(file));
-    _writes = write;
-    return write;
+    // Regular delivery is best-effort. Consent cleanup must report errors
+    // to its caller without preventing the next write from running.
+    _writes = write.catchError((Object _) {});
+    return clearing ? write : _writes;
   }
 
   Future<void> _write(File file) async {
@@ -325,10 +327,10 @@ class EventQueueService {
       out = null;
       await temp.rename(file.path);
     } catch (_) {
-      // Persistence is best-effort; the in-memory queue still flushes.
       try {
         await out?.close();
       } catch (_) {}
+      rethrow;
     }
   }
 }
