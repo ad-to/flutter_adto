@@ -198,16 +198,17 @@ class SdkStateStore {
       _loading ??= _read().whenComplete(() => _loaded = true);
 
   /// Read an [unreadable] state again. True if this read made it readable;
-  /// false if it still can't be read, or the app answered first.
-  Future<bool> reload() async =>
-      _unreadable && !_answeredUnread && await _read();
+  /// false if it still can't be read, or the app answered first. [onApplied]
+  /// runs as what was read takes effect, before anything else can see it.
+  Future<bool> reload({void Function()? onApplied}) async =>
+      _unreadable && !_answeredUnread && await _read(onApplied: onApplied);
 
   /// The app is saying yes over an unreadable choice, and owes the deletion of
   /// what was stored before the yes is saved. A saved yes, read now or later
   /// in this process, must not turn collection on in its place.
   void answerUnreadable() => _answeredUnread = true;
 
-  Future<bool> _read() async {
+  Future<bool> _read({void Function()? onApplied}) async {
     final answers = _answers;
     var loggedOut = false;
     var failed = false;
@@ -242,6 +243,7 @@ class SdkStateStore {
       if (_logoutPending) await _serialized(_writeLogout);
       return false;
     }
+    onApplied?.call();
     // Save the state without the customer who logged out.
     if (loggedOut || _logoutPending) await _persist();
     return true;
@@ -249,13 +251,13 @@ class SdkStateStore {
 
   /// Take the state from [bytes], in one step so no caller sees half of it.
   void _restore(List<int> bytes, {required bool loggedOut}) {
+    // Leniently, so that a bad byte does not pass for text that doesn't parse:
+    // the choice is searched for only where the JSON itself is broken.
+    final text = utf8.decode(bytes, allowMalformed: true);
     Object? decoded;
-    String text;
     try {
-      text = utf8.decode(bytes);
       decoded = jsonDecode(text);
     } on FormatException {
-      text = utf8.decode(bytes, allowMalformed: true);
       final match = _savedChoice.firstMatch(text);
       _unreadable = match == null;
       _corrupt = match == null;

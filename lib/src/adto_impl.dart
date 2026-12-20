@@ -2504,8 +2504,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
   }
 
-  // The read of an unreadable state under way. An enable waits for it unless
-  // it has to clear first.
+  /// The read of an unreadable state under way, so there is one at a time. No
+  /// answer waits for it: an answer voids it, and the discard a saved denial
+  /// owes is [_optOut].
   Future<void>? _rereading;
 
   void _onResume() {
@@ -2520,17 +2521,25 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// read it does.
   Future<void> _rereadState() async {
     final generation = _consentGeneration;
+    Future<void>? discard;
     try {
-      if (!await _sdkState.reload() || _config == null || !_initialized) return;
-      // An opt-out made meanwhile does its own discard.
-      if (generation != _consentGeneration) return;
-      if (_sdkState.denied) {
-        // As for an opt-out: an enable must not overtake a failed discard.
-        final cleanup = _optOut = _discardDeniedActivity();
-        await cleanup;
-        if (identical(_optOut, cleanup)) _optOut = null;
+      final readable = await _sdkState.reload(
+        onApplied: () {
+          if (!_sdkState.denied || _config == null || !_initialized) return;
+          // As for an opt-out: an enable must not overtake the discard, or a
+          // failed one. Set as the denial takes effect, so that no answer can
+          // come in between.
+          discard = _optOut = _discardDeniedActivity()..ignore();
+        },
+      );
+      if (discard != null) {
+        await discard;
+        if (identical(_optOut, discard)) _optOut = null;
         return;
       }
+      if (!readable || _config == null || !_initialized) return;
+      // An opt-out made meanwhile does its own discard.
+      if (generation != _consentGeneration) return;
       unawaited(
         _resumeCollection().catchError((Object e) {
           _log('Collection could not start: $e');
@@ -2885,8 +2894,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<void> setEnabled(bool enabled) async {
     _ensureInitialized();
     final generation = _consentGeneration;
-    if (!enabled || _sdkState.denied) _discardReportsThrough = _linkArrivals;
     if (!enabled) {
+      _discardReportsThrough = _linkArrivals;
       _consentGeneration++;
       _eventQueue.stop();
       _stopInstallRetries();
@@ -2900,8 +2909,6 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // is applied from here on, also when the deletion fails.
     final mustClear = _sdkState.unreadable;
     if (mustClear) _sdkState.answerUnreadable();
-    // A read that already applied a saved denial may still be discarding.
-    if (!mustClear && _rereading != null) await _rereading;
     if (_optOut != null) await _optOut;
     if (generation != _consentGeneration) return;
     if (mustClear) {
@@ -2918,6 +2925,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
       }
       if (generation != _consentGeneration) return;
     }
+    // No link that arrived under a no, or an unread choice, is reported: those
+    // that came while this answer was clearing included.
+    if (_sdkState.denied) _discardReportsThrough = _linkArrivals;
     final changed = await _sdkState.setEnabled(true);
     if (!changed || generation != _consentGeneration) return;
     _eventQueue.start(sender: _postEventsBatch);

@@ -693,6 +693,85 @@ void main() {
     );
 
     test(
+      'a link that arrives while a yes is clearing is not reported',
+      () async {
+        await leave('');
+        await h.relaunch();
+        // The launch link read is slow, so stream links wait behind it.
+        h.initialLinkHold = Completer<void>();
+        final sdk = FlutterAdto();
+        final clicks = <AdtoLinkClick>[];
+        final sub = sdk.onLinkClick.listen(clicks.add);
+        final initialized = sdk.initialize(config);
+        await h.settle();
+        final replace = Completer<bool>();
+        await whileReplacingQueue(replace.future, () async {
+          final enable = sdk.setEnabled(true);
+          await pumpEventQueue();
+          h.emitLink('https://demo.adto.app/summer');
+          await pumpEventQueue();
+          expect(await sdk.isEnabled(), isFalse);
+          replace.complete(true);
+          await enable;
+        });
+        h.initialLinkHold!.complete();
+        await initialized;
+        await h.settle();
+        await sub.cancel();
+        expect(await sdk.isEnabled(), isTrue);
+        expect(clicks.map((c) => c.slug), contains('summer'));
+        expect(
+          h.paths.where(
+            (p) =>
+                p.contains('/resolve/') ||
+                p.contains('/clicks') ||
+                p.contains('/app-opens'),
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    for (final first in ['yes', 'no']) {
+      test(
+        'a later yes does not wait for a read that a $first made void',
+        () async {
+          await leave(savedCustomer);
+          await lockedStart((comeBack) async {
+            _LockableFile.locked = false;
+            final read = _LockableFile.hold = Completer<void>();
+            await comeBack();
+            await pumpEventQueue();
+            if (first == 'yes') await FlutterAdto().setEnabled(true);
+            await FlutterAdto().setEnabled(false);
+            await FlutterAdto()
+                .setEnabled(true)
+                .timeout(const Duration(seconds: 5));
+            expect(await FlutterAdto().isEnabled(), isTrue);
+            expect(read.isCompleted, isFalse);
+            read.complete();
+            await h.settle();
+            expect(await FlutterAdto().isEnabled(), isTrue);
+          });
+        },
+      );
+    }
+
+    test('a bad byte does not let the wrong shape pass as a yes', () async {
+      await leave('');
+      await state.writeAsBytes([
+        ...utf8.encode('[{"enabled":true,"customer_id":"'),
+        0xff,
+        ...utf8.encode('"}]'),
+      ]);
+      await h.relaunch();
+      final printed = await start();
+      expect(printed.single, contains('corrupt'));
+      await expectSilent();
+      expect(await queue.readAsString(), leftover);
+    });
+
+    test(
       'a storage folder that fails to resolve is not "nothing saved"',
       () async {
         await leave(savedDenial);

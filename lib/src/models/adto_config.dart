@@ -82,7 +82,8 @@ class AdtoConfig {
 
   /// Whether collection starts enabled (default true). With false, the SDK
   /// holds events on disk and link reports in memory until the first choice.
-  /// `setEnabled(true)` sends them and `setEnabled(false)` discards them.
+  /// `setEnabled(true)` sends them and a `setEnabled(false)` that succeeds
+  /// discards them.
   /// Links still reach `onLinkClick`. The saved choice wins on later launches.
   final bool enabled;
 

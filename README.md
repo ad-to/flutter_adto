@@ -226,8 +226,8 @@ and ignores tracking and `identify` calls until you enable collection again.
 If saving fails twice or clearing the queue fails, the call throws an `AdtoError`
 of type `configuration`. Collection stays off in this process. Retry
 `await adto.setEnabled(false)` before enabling again. If the denial was never saved,
-the next launch may use the previous choice or the starting value. A saved denial
-overrides that value. On startup, `initialize` clears any leftover events without
+the next launch may use the previous choice or the starting value, with the events
+queued earlier still stored, and can send them. A saved denial overrides that value. On startup, `initialize` clears any leftover events without
 sending them and throws if cleanup still fails.
 
 Enabling again resumes collection and registers the install if needed. Call `identify`
@@ -249,10 +249,14 @@ at every start**, so such a file doesn't leave a consenting user untracked.
 
 The SDK prints one warning per start in either case, even without `enableDebugLogging`.
 
-A call to `setEnabled` is a new answer and discards the events queued earlier. If
-`setEnabled(true)` can't delete them, it throws an `AdtoError` of type `configuration`
-and collection stays off; call it again later. Tracking and `identify` calls are ignored
-until the queue cleanup succeeds, including ones made after `setEnabled(true)`. A `logout` made meanwhile is recorded and
+A call to `setEnabled` is a new answer. When it succeeds, the events queued earlier
+have been discarded and are never sent. If `setEnabled(true)` can't delete them, or
+`setEnabled(false)` can't save the denial, it throws an `AdtoError` of type
+`configuration` and collection stays off in this process; call it again. Only a call
+that succeeds replaces what is stored: if the app ends before one does, the next launch
+reads the previous saved choice again, and a saved yes sends the events queued earlier.
+Tracking and `identify` calls are ignored until the queue cleanup succeeds, including
+ones made after `setEnabled(true)`. A `logout` made meanwhile is recorded and
 applied once the saved state can be read. If the storage folder itself can't be found,
 it is kept only until the app's process ends.
 

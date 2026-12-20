@@ -263,8 +263,9 @@ abstract interface class FlutterAdto {
   /// Throws [AdtoError] of type [AdtoErrorType.configuration] if saving
   /// the denial fails twice or clearing the queue fails. Collection stays
   /// off in this process. Retry `setEnabled(false)` before enabling again.
-  /// An unsaved choice may be lost on restart. With a saved denial,
-  /// [initialize] retries cleanup before starting and throws if it fails.
+  /// An unsaved choice may be lost on restart, and the next launch can then
+  /// send the events queued earlier. With a saved denial, [initialize] retries
+  /// cleanup before starting and throws if it fails.
   ///
   /// If the saved choice exists but can't be read (file protection, an I/O or
   /// permission error, an unknown storage folder), collection is off. The SDK
@@ -278,12 +279,15 @@ abstract interface class FlutterAdto {
   /// One warning per start is printed even without
   /// [AdtoConfig.enableDebugLogging].
   ///
-  /// Calling this over an unreadable choice is a new answer. Either value
-  /// discards the events queued earlier; if true cannot delete them, it throws
-  /// [AdtoError] of type [AdtoErrorType.configuration] and collection stays
-  /// off, so a later call tries again. [identify] and tracking calls are
-  /// ignored until the queue cleanup succeeds, including ones made after this
-  /// call.
+  /// Calling this over an unreadable choice is a new answer. When the call
+  /// succeeds, the events queued earlier have been discarded and are never
+  /// sent. It throws [AdtoError] of type [AdtoErrorType.configuration] if true
+  /// cannot delete them or false cannot save the denial, and collection stays
+  /// off in this process, so a later call tries again. Only a call that
+  /// succeeds replaces what is stored: if the app ends before one does, the
+  /// next launch reads the previous saved choice again, and a saved yes sends
+  /// the events queued earlier. [identify] and tracking calls are ignored until
+  /// the queue cleanup succeeds, including ones made after this call.
   ///
   /// While off, the SDK makes no automatic requests or pasteboard reads.
   /// Parsed links still reach [onLinkClick] without server resolution.

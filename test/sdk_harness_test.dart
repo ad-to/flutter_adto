@@ -25,6 +25,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 /// what the SDK sends, and what it must not send.
 class Harness {
   final requests = <http.Request>[];
+
+  /// [requests] as the SDK handed them to the client. [requests] fills a few
+  /// microtasks later, which matters to a test of what left before an answer.
+  final started = <http.BaseRequest>[];
   late Directory dir;
   String? initialLink;
 
@@ -154,7 +158,7 @@ class Harness {
         File(
           'test/fixtures/wire/install-verdict-organic.json',
         ).readAsStringSync();
-    _client = MockClient((request) async {
+    final server = MockClient((request) async {
       requests.add(request);
       final answered = await answer?.call(request);
       if (answered != null) return answered;
@@ -179,6 +183,7 @@ class Harness {
       }
       return http.Response('{"ok":true}', 200, headers: json);
     });
+    _client = _RecordingClient(server, started);
     FlutterAdtoImpl.resetForTest(httpClient: _client);
     // The replaced SDK stops listening for links; let that finish before
     // the next one listens (app_links forgets a subscription made while
@@ -212,6 +217,7 @@ class Harness {
     // its cancel is under way).
     await pumpEventQueue();
     requests.clear();
+    started.clear();
   }
 
   Future<void> tearDown() async {
@@ -243,6 +249,19 @@ class Harness {
 }
 
 const _identifiers = MethodChannel('adto_device_identifiers');
+
+class _RecordingClient extends http.BaseClient {
+  _RecordingClient(this._inner, this._started);
+
+  final http.Client _inner;
+  final List<http.BaseRequest> _started;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    _started.add(request);
+    return _inner.send(request);
+  }
+}
 
 const config = AdtoConfig(
   apiKey: 'adto_0123456789abcdef0123456789abcdef',
