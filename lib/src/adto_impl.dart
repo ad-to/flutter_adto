@@ -399,7 +399,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
     try {
       // Persisted customer id / opt-out / install id must be in memory
       // before anything reads them (app-open reports, events, telemetry).
-      await _sdkState.load();
+      // The event queue an earlier launch left is read too, so identify can
+      // compare with a held identify without waiting: nothing before
+      // setCustomerId may await, or calls would not take effect in order.
+      await Future.wait([_sdkState.load(), _eventQueue.ensureLoaded()]);
       // Until the app chooses with setEnabled, the config decides.
       _sdkState.defaultEnabled = config.enabled;
 
@@ -2603,37 +2606,6 @@ final class FlutterAdtoImpl implements FlutterAdto {
     AdtoGender? gender,
   }) async {
     _ensureInitialized();
-    await _inIdentityOrder(
-      () => _identify(
-        customerId: customerId,
-        name: name,
-        email: email,
-        phone: phone,
-        gender: gender,
-      ),
-    );
-  }
-
-  /// The end of the identity changes (identify and logout) started so far.
-  Future<void> _identityChanges = Future.value();
-
-  /// Runs [change] after every earlier identify and logout has finished, so
-  /// overlapping calls take effect in the order they were made (a call waits
-  /// on the queue file before it records the customer). One that fails does
-  /// not stop the ones after it.
-  Future<void> _inIdentityOrder(Future<void> Function() change) {
-    final run = _identityChanges.then((_) => change());
-    _identityChanges = run.then((_) {}, onError: (Object _) {});
-    return run;
-  }
-
-  Future<void> _identify({
-    required String customerId,
-    String? name,
-    String? email,
-    String? phone,
-    AdtoGender? gender,
-  }) async {
     // Skip the event when the customer and fields match the last identify,
     // so apps can call this on every launch without duplicate rows. The key
     // of an identify without a gender is the one earlier versions wrote, so
@@ -2653,7 +2625,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // this is still the current customer: logout forgets it, so the identify
     // must go again to set it.
     if (!_sdkState.enabled && _sdkState.customerId == customerId) {
-      final last = await _eventQueue.lastQueued((e) => e['type'] == 'identify');
+      final last = _eventQueue.lastQueued((e) => e['type'] == 'identify');
       if (last != null &&
           last['customer_id'] == customerId &&
           last['name'] == name &&
@@ -2772,10 +2744,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   Future<void> logout() async {
     _ensureInitialized();
-    await _inIdentityOrder(() async {
-      await _eventQueue.flush();
-      await _sdkState.setCustomerId(null);
-    });
+    await _eventQueue.flush();
+    await _sdkState.setCustomerId(null);
   }
 
   @override

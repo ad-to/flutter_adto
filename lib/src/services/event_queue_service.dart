@@ -65,6 +65,9 @@ class EventQueueService {
   final List<Map<String, Object?>> _queue = [];
   File? _file;
   Future<void>? _loading;
+
+  /// Whether the persisted queue has been read (or discarded by [clear]).
+  bool _loaded = false;
   Timer? _timer;
   EventBatchSender? _sender;
   Future<void>? _flushing;
@@ -96,6 +99,7 @@ class EventQueueService {
     _queue.clear();
     _file = null;
     _loading = null;
+    _loaded = false;
     _sender = sender;
     _flushing = null;
     _flushAfterRestart = false;
@@ -110,6 +114,7 @@ class EventQueueService {
       // keepFile: a simulated restart, whose first use reads the file.
       if (keepFile) return;
       _loading = Future.value(); // the test dir starts empty by definition
+      _loaded = true;
       for (final f in [_file!, _tempFile(_file!)]) {
         if (await f.exists()) await f.delete();
       }
@@ -129,12 +134,13 @@ class EventQueueService {
   int get pendingCount => _queue.length;
 
   /// The most recent queued event matching [test], or null when none does.
-  /// Waits for the queue an earlier launch left to be read, so the answer
-  /// covers it too.
-  Future<Map<String, Object?>?> lastQueued(
+  /// Expired events do not count. Until the queue an earlier launch left has
+  /// been read (see [ensureLoaded]) it answers null, so the caller sends
+  /// instead of skipping: a repeat is harmless, a lost event is not.
+  Map<String, Object?>? lastQueued(
     bool Function(Map<String, Object?> event) test,
-  ) async {
-    await _ensureFile();
+  ) {
+    if (!_loaded) return null;
     // An expired event is dropped before the next send, so it does not
     // count: a repeat of it must be queued, not skipped.
     final cutoff = DateTime.now().subtract(eventTtl);
@@ -144,6 +150,12 @@ class EventQueueService {
     }
     return null;
   }
+
+  /// Read the events an earlier launch left, once. Initialization waits for
+  /// it, so the queue is in memory before the app can call anything. A file
+  /// that cannot be read does not fail the caller: it only leaves
+  /// [lastQueued] answering null, as before.
+  Future<void> ensureLoaded() => _ensureFile().then((_) {}, onError: (_) {});
 
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting
@@ -170,6 +182,7 @@ class EventQueueService {
     _queue.clear();
     // What an earlier launch left is discarded unread.
     _loading = Future.value();
+    _loaded = true;
     _file ??= File('${(await SdkStorage().directory()).path}/$_queueFileName');
     await _persist();
   }
@@ -197,6 +210,7 @@ class EventQueueService {
       if (epoch != _epoch) return;
       _queue.insertAll(0, persisted);
     }
+    if (epoch == _epoch) _loaded = true;
   }
 
   /// Queue one event. Oversized events, and events that are not JSON, are
