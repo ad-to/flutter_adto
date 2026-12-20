@@ -123,4 +123,45 @@ void main() {
     await store.load();
     expect(store.pingDay, '2026-10-18');
   });
+
+  test('only a file that exists and cannot be read is unreadable', () async {
+    final file = File('${tempDir.path}/.adto_sdk_state.json');
+    Future<void> restart() async {
+      await store.resetForTest(
+        directoryProvider: () async => tempDir,
+        simulateRestart: true,
+      );
+      await store.load();
+    }
+
+    await restart();
+    expect(store.unreadable, isFalse, reason: 'nothing saved');
+    expect(store.enabled, isTrue);
+
+    // Another field of the wrong type does not hide a readable choice.
+    await file.writeAsString('{"enabled":true,"customer_id":7}');
+    await restart();
+    expect(store.unreadable, isFalse);
+    expect(store.enabled, isTrue);
+
+    await file.writeAsString('');
+    await restart();
+    expect(store.unreadable, isTrue);
+    expect(store.enabled, isFalse);
+    await store.setInstallId('install-1');
+    expect(await file.readAsString(), isEmpty);
+
+    // A fresh answer is written, and reads back.
+    await store.setEnabled(true);
+    expect(store.unreadable, isFalse);
+    await restart();
+    expect(store.unreadable, isFalse);
+    expect(store.enabled, isTrue);
+
+    // Something other than a file in its place cannot be read either.
+    await file.delete();
+    await Directory(file.path).create();
+    await restart();
+    expect(store.unreadable, isTrue);
+  });
 }

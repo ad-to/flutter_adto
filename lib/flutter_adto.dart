@@ -264,6 +264,14 @@ abstract interface class FlutterAdto {
   /// An unsaved choice may be lost on restart. With a saved denial,
   /// [initialize] retries cleanup before starting and throws if it fails.
   ///
+  /// If the saved choice exists but can't be read (a locked or damaged
+  /// file), collection is off until a later app start reads it or this is
+  /// called again. [initialize] does not throw for it: links still arrive,
+  /// tracking and [identify] are ignored, and nothing saved is sent, changed
+  /// or deleted. Calling this is a new answer. Either value discards the
+  /// events queued earlier; if true cannot delete them, it throws [AdtoError]
+  /// of type [AdtoErrorType.configuration] and collection stays off.
+  ///
   /// While off, the SDK makes no automatic requests or pasteboard reads.
   /// Parsed links still reach [onLinkClick] without server resolution.
   /// Requests already sent can finish. Explicit calls such as [createLink]

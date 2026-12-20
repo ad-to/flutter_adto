@@ -156,4 +156,194 @@ void main() {
       expect(await File('${queue.path}.tmp').exists(), isFalse);
     },
   );
+
+  group('a saved choice that cannot be read', () {
+    const link = 'https://demo.adto.app/spring';
+    final savedDenial = jsonEncode({'enabled': false, 'install_id': 'kept'});
+    final damaged = {
+      'truncated': '{"enabled":false',
+      'not an object': '[false]',
+      'enabled of the wrong type': '{"enabled":"false","customer_id":"old"}',
+      'enabled null': '{"enabled":null}',
+    };
+    late String leftover;
+
+    /// What an earlier launch left: [saved] and one unsent event.
+    Future<void> leave(String saved) async {
+      leftover =
+          '${jsonEncode({'type': 'custom', 'event_name': 'old_event', 'client_event_id': 'old-1', 'client_timestamp': DateTime.now().toUtc().toIso8601String()})}\n';
+      await state.writeAsString(saved);
+      await queue.writeAsString(leftover);
+    }
+
+    /// Runs [body] while reading the state file fails, as under iOS file
+    /// protection. Writes to it would still go through.
+    Future<void> whileUnreadable(Future<void> Function() body) =>
+        IOOverrides.runZoned(
+          () async {
+            await h.relaunch();
+            await body();
+          },
+          createFile:
+              (path) =>
+                  path == state.path
+                      ? _UnreadableFile(path)
+                      : Zone.root.run(() => File(path)),
+        );
+
+    /// A session that must send nothing and leave the disk as it was.
+    Future<void> expectClosedSession(String saved) async {
+      final sdk = FlutterAdto();
+      final clicks = <AdtoLinkClick>[];
+      final sub = sdk.onLinkClick.listen(clicks.add);
+      final printed = <String>[];
+      await runZoned(
+        () => sdk.initialize(
+          const AdtoConfig(apiKey: key, enableDebugLogging: true),
+        ),
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => printed.add(line),
+        ),
+      );
+      await h.settle();
+      expect(
+        printed.where((line) => line.startsWith('Warning:')),
+        hasLength(1),
+      );
+      expect(await sdk.isEnabled(), isFalse);
+      await sdk.identify(customerId: 'during');
+      await sdk.trackEvent('during');
+      await sdk.trackScreenView('during');
+      await sdk.trackConversion(revenue: 1);
+      await sdk.handleUrl('https://demo.adto.app/summer');
+      await sdk.logout();
+      await sdk.flush();
+      // Writes other parts of the SDK make must not replace the file either.
+      await SdkStateStore().setInstallId('other');
+      await SdkStateStore().setPingDay('2026-12-20');
+      await h.settle();
+      await sub.cancel();
+
+      expect(h.paths, isEmpty);
+      expect(clicks.map((c) => c.slug), contains('spring'));
+      expect(await queue.readAsString(), leftover);
+      expect(await state.readAsString(), saved);
+    }
+
+    test('a read error: nothing sent, saved data left as it was', () async {
+      await leave(savedDenial);
+      h.initialLink = link;
+      await whileUnreadable(() => expectClosedSession(savedDenial));
+    });
+
+    for (final MapEntry(key: name, value: saved) in damaged.entries) {
+      test(
+        'a damaged file ($name): nothing sent, saved data left as it was',
+        () async {
+          await leave(saved);
+          h.initialLink = link;
+          await h.relaunch();
+          await expectClosedSession(saved);
+        },
+      );
+    }
+
+    test('the next start reads again and honours the denial', () async {
+      await leave(savedDenial);
+      h.initialLink = link;
+      await whileUnreadable(() => expectClosedSession(savedDenial));
+      h.initialLink = null;
+      await h.relaunch();
+      await FlutterAdto().initialize(config);
+      await expectSilent();
+      expect(jsonDecode(await state.readAsString())['enabled'], isFalse);
+      expect(await queue.readAsString(), isEmpty);
+    });
+
+    test('setEnabled(true) sends new events and nothing from before', () async {
+      await leave(savedDenial);
+      h.initialLink = link;
+      await whileUnreadable(() async {
+        final sdk = FlutterAdto();
+        await sdk.initialize(config);
+        await h.settle();
+        await sdk.handleUrl('https://demo.adto.app/summer');
+        expect(h.paths, isEmpty);
+        await sdk.setEnabled(true);
+        expect(await sdk.isEnabled(), isTrue);
+        await sdk.trackEvent('new_event');
+        await sdk.flush();
+        await h.settle();
+      });
+      final events = h.requests.where((r) => r.url.path == '/api/v1/events');
+      final sent = events.map((r) => r.body).join();
+      expect(sent, contains('new_event'));
+      expect(sent, isNot(contains('old_event')));
+      expect(sent, isNot(contains('during')));
+      expect(
+        h.paths.where((p) => p.contains('click') || p.contains('app-opens')),
+        isEmpty,
+        reason: 'links opened before the answer are not reported',
+      );
+      expect(jsonDecode(await state.readAsString())['enabled'], isTrue);
+    });
+
+    test('setEnabled(false) saves the denial and clears the queue', () async {
+      await leave('{');
+      await h.relaunch();
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().setEnabled(false);
+      expect(jsonDecode(await state.readAsString())['enabled'], isFalse);
+      expect(await queue.readAsString(), isEmpty);
+      await expectSilent();
+    });
+
+    test(
+      'setEnabled(true) stays off if the old queue cannot be deleted',
+      () async {
+        await leave('{');
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        final blocked = await Directory('${queue.path}.tmp').create();
+        await expectLater(FlutterAdto().setEnabled(true), storageError);
+        await expectSilent();
+        expect(await state.readAsString(), '{');
+        await blocked.delete();
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(await FlutterAdto().isEnabled(), isTrue);
+        expect(h.paths, isNot(contains('POST /api/v1/events')));
+      },
+    );
+
+    test('a first install, with nothing saved, collects as before', () async {
+      expect(await state.exists(), isFalse);
+      await h.relaunch();
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().trackEvent('first');
+      await FlutterAdto().flush();
+      await h.settle();
+      expect(await FlutterAdto().isEnabled(), isTrue);
+      expect(h.paths, contains('POST /api/v1/app-installs'));
+      expect(h.paths, contains('POST /api/v1/events'));
+    });
+  });
+}
+
+/// A state file that is there but cannot be read.
+class _UnreadableFile implements File {
+  _UnreadableFile(this.path);
+
+  @override
+  final String path;
+
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) async =>
+      throw FileSystemException('Operation not permitted', path);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

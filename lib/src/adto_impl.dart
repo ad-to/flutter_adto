@@ -402,7 +402,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
       await _sdkState.load();
       // Until the app chooses with setEnabled, the config decides.
       _sdkState.defaultEnabled = config.enabled;
-      if (_sdkState.denied) {
+      if (_sdkState.unreadable) {
+        // It may be a denial: send nothing, and keep what is on disk for a
+        // start that can read it.
+        _log(
+          'Warning: the saved collection choice could not be read. Collection '
+          'is off until a later start reads it or setEnabled is called.',
+        );
+      } else if (_sdkState.denied) {
         // The denial is already durable. Discard interrupted or legacy
         // queues unread, before telemetry or any app calls can start.
         await _eventQueue.clear();
@@ -2821,6 +2828,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
     if (_optOut != null) await _optOut;
     if (generation != _consentGeneration) return;
+    if (_sdkState.unreadable) {
+      // The unread choice may have been a denial, so nothing queued before
+      // this answer is sent. Cleared before the choice is saved: a process
+      // killed in between must not send it on the next start.
+      try {
+        await _eventQueue.clear();
+      } catch (_) {
+        throw AdtoError.configError('Could not clear queued events');
+      }
+      if (generation != _consentGeneration) return;
+    }
     final changed = await _sdkState.setEnabled(true);
     if (!changed || generation != _consentGeneration) return;
     _eventQueue.start(sender: _postEventsBatch);

@@ -16,6 +16,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opt-out discards queued events and held link reports, forgets the customer,
   last open and previous screen, and ignores tracking and identity changes until enabled
   again. Starting with `enabled: false` still holds activity until the first choice.
+- If the saved choice can't be read, the SDK sends nothing until it can, or until the
+  app calls `setEnabled` again.
 - **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it
   returns a click with an error instead.
 

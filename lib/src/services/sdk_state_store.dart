@@ -14,7 +14,9 @@ import 'sdk_storage.dart';
 /// Same file-per-fact pattern as the install sentinel: a JSON file in the
 /// SDK's backup-excluded storage directory ([SdkStorage] — a
 /// restored backup must not resurrect another install's customer id),
-/// best-effort except when saving a denial.
+/// best-effort except when saving a denial. A file that exists but can't be
+/// read turns collection off and is left as it is (see
+/// [SdkStateStore.unreadable]).
 /// The AdTo link that last opened the app, stamped on every later
 /// event so the server can credit a re-engagement.
 class LastOpen {
@@ -45,7 +47,7 @@ class LastOpen {
   static LastOpen? fromJson(Object? json) {
     if (json is! Map) return null;
     final slug = json['slug'];
-    final at = DateTime.tryParse(json['opened_at'] as String? ?? '');
+    final at = DateTime.tryParse(_string(json['opened_at']) ?? '');
     if (slug is! String || slug.isEmpty || at == null) return null;
     return LastOpen(
       slug: slug,
@@ -56,6 +58,8 @@ class LastOpen {
     );
   }
 }
+
+String? _string(Object? value) => value is String ? value : null;
 
 /// A click id as the server writes it (`CLICK_ID_RE` in the server's
 /// util.ts), or null. A link's malformed `adto_click` is never kept
@@ -74,6 +78,7 @@ class SdkStateStore {
   File? _file;
   String? _customerId;
   bool? _enabled;
+  bool _unreadable = false;
   bool _legacyContext = false;
   String? _installId;
   String? _lastIdentify;
@@ -88,10 +93,17 @@ class SdkStateStore {
 
   /// Collection consent: the app's last `setEnabled` choice, which survives
   /// restarts; until it made one, [defaultEnabled] (`AdtoConfig.enabled`).
-  bool get enabled => _enabled ?? defaultEnabled;
+  /// False while [unreadable].
+  bool get enabled => !_unreadable && (_enabled ?? defaultEnabled);
 
-  /// Only an explicit choice discards activity. A false default waits for it.
-  bool get denied => _enabled == false;
+  /// Activity is ignored: an explicit opt-out, or a saved choice that can't
+  /// be read and may be one. A false default waits for the choice instead.
+  bool get denied => _unreadable || _enabled == false;
+
+  /// A state file exists but could not be read, so the saved choice is
+  /// unknown. Nothing is written over it until [setEnabled] gives a fresh
+  /// answer; the next app start reads it again.
+  bool get unreadable => _unreadable;
 
   /// `AdtoConfig.enabled`, set by initialize.
   bool defaultEnabled = true;
@@ -120,6 +132,7 @@ class SdkStateStore {
     _file = null;
     _customerId = null;
     _enabled = null;
+    _unreadable = false;
     _legacyContext = false;
     defaultEnabled = true;
     _installId = null;
@@ -159,26 +172,33 @@ class SdkStateStore {
   Future<void> _read() async {
     try {
       final file = await _fileRef();
-      if (await file.exists()) {
-        final decoded = jsonDecode(await file.readAsString());
-        if (decoded is Map<String, dynamic>) {
-          _enabled = decoded['enabled'] as bool?;
-          if (denied) {
-            // Never restore customer context saved by older SDKs under denial.
-            _legacyContext =
-                decoded.containsKey('customer_id') ||
-                decoded.containsKey('last_identify') ||
-                decoded.containsKey('last_open');
-          } else {
-            _customerId = decoded['customer_id'] as String?;
-            _lastIdentify = decoded['last_identify'] as String?;
-            _lastOpen = LastOpen.fromJson(decoded['last_open']);
-          }
-          _installId = decoded['install_id'] as String?;
-          _pingDay = decoded['ping_day'] as String?;
-        }
+      // No exists() check first: it also answers false when the file can't
+      // be looked at, which must not pass for "nothing saved".
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map<String, dynamic> ||
+          (decoded.containsKey('enabled') && decoded['enabled'] is! bool)) {
+        _unreadable = true;
+        return;
       }
-    } catch (_) {}
+      _enabled = decoded['enabled'] as bool?;
+      if (denied) {
+        // Never restore customer context saved by older SDKs under denial.
+        _legacyContext =
+            decoded.containsKey('customer_id') ||
+            decoded.containsKey('last_identify') ||
+            decoded.containsKey('last_open');
+      } else {
+        _customerId = _string(decoded['customer_id']);
+        _lastIdentify = _string(decoded['last_identify']);
+        _lastOpen = LastOpen.fromJson(decoded['last_open']);
+      }
+      _installId = _string(decoded['install_id']);
+      _pingDay = _string(decoded['ping_day']);
+    } on PathNotFoundException {
+      // Nothing saved.
+    } catch (_) {
+      _unreadable = true;
+    }
   }
 
   /// Remove pre-upgrade context without rewriting every saved denial.
@@ -204,6 +224,7 @@ class SdkStateStore {
     // await, including for a tracking call in the same event-loop turn.
     if (!_loaded) await load();
     final changed = this.enabled != enabled;
+    _unreadable = false;
     _enabled = enabled;
     // The atomic replacement records the denial without customer fields.
     // Keep memory intact until that replacement succeeds.
@@ -257,6 +278,8 @@ class SdkStateStore {
   /// choice, the customer id or the install id.
   Future<void> _persist({bool denial = false}) {
     final write = _writes.then((_) async {
+      // The file may hold a denial this process could not read.
+      if (_unreadable) return;
       try {
         await _write();
       } catch (_) {

@@ -233,6 +233,13 @@ sending them and throws if cleanup still fails.
 Enabling again resumes collection and registers the install if needed. Call `identify`
 again if you want new events associated with a customer.
 
+**If the saved choice can't be read** (a locked or damaged file), the SDK sends
+nothing until a later app start reads it, or until the app calls `setEnabled` again.
+`initialize` does not throw for it: links still arrive, tracking and `identify` are
+ignored, and nothing saved is changed or deleted. A call to `setEnabled` is a new
+answer and discards the events queued earlier. If `setEnabled(true)` can't delete
+them, it throws an `AdtoError` of type `configuration` and collection stays off.
+
 In both cases, while collection is off the SDK makes no automatic requests or
 pasteboard reads. Links still reach `onLinkClick` without server resolution. Requests
 already sent can finish, and explicit calls such as `createLink()` still go out.
