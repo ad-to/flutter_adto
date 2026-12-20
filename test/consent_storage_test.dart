@@ -576,9 +576,10 @@ void main() {
       );
     }
 
-    /// Runs [body] with the queue's replacement waiting for [release].
+    /// Runs [body] with the queue's replacement waiting for [release], which
+    /// says whether it then goes through.
     Future<void> whileReplacingQueue(
-      Future<void> release,
+      Future<bool> release,
       Future<void> Function() body,
     ) => IOOverrides.runZoned(
       body,
@@ -602,7 +603,7 @@ void main() {
             await comeBack();
             await pumpEventQueue();
           }
-          final replace = Completer<void>();
+          final replace = Completer<bool>();
           await whileReplacingQueue(replace.future, () async {
             final enable = FlutterAdto().setEnabled(true);
             await pumpEventQueue();
@@ -611,7 +612,7 @@ void main() {
             await h.settle();
             expect(await FlutterAdto().isEnabled(), isFalse);
             expect(h.paths, isEmpty, reason: 'the old events are still there');
-            replace.complete();
+            replace.complete(true);
             await enable;
           });
           await FlutterAdto().trackEvent('new_event');
@@ -624,34 +625,70 @@ void main() {
       });
     }
 
-    test(
-      'a yes given during a foreground read stays off if it cannot clear',
-      () async {
+    for (final order in ['the yes, then the read', 'the read, then the yes']) {
+      test('keeps off after a failed clear over a saved yes: $order', () async {
         await leave(savedCustomer);
         await lockedStart((comeBack) async {
           _LockableFile.locked = false;
           final read = _LockableFile.hold = Completer<void>();
+          final replace = Completer<bool>();
+          await whileReplacingQueue(replace.future, () async {
+            if (order == 'the read, then the yes') {
+              await comeBack();
+              await pumpEventQueue();
+            }
+            final refused = expectLater(
+              FlutterAdto().setEnabled(true),
+              storageError,
+            );
+            await pumpEventQueue();
+            if (order == 'the yes, then the read') await comeBack();
+            read.complete();
+            await h.settle();
+            replace.complete(false);
+            await refused;
+          });
+          // Nor does a later read bring the saved yes back past the clear.
           await comeBack();
-          await pumpEventQueue();
-          final blocked = await Directory('${queue.path}.tmp').create();
-          final enable = expectLater(
-            FlutterAdto().setEnabled(true),
-            storageError,
-          );
-          await pumpEventQueue();
-          read.complete();
-          await enable;
           await h.settle();
           expect(await FlutterAdto().isEnabled(), isFalse);
-          expect(SdkStateStore().unreadable, isTrue);
-          expect(await state.readAsString(), savedCustomer);
+          await FlutterAdto().flush();
+          await h.settle();
           expect(h.paths, isEmpty);
-          await blocked.delete();
+          expect(await state.readAsString(), savedCustomer);
+          expect(await queue.readAsString(), leftover);
+
           await FlutterAdto().setEnabled(true);
+          await h.settle();
+          await FlutterAdto().flush();
           await h.settle();
           expect(await FlutterAdto().isEnabled(), isTrue);
           expect(sentEvents(), isNot(contains('old_event')));
         });
+      });
+    }
+
+    test(
+      'a second yes is not refused for a clear the first one made',
+      () async {
+        await leave('{');
+        await h.relaunch();
+        await start();
+        var replacements = 0;
+        await IOOverrides.runZoned(
+          () => Future.wait([
+            FlutterAdto().setEnabled(true),
+            FlutterAdto().setEnabled(true),
+          ]),
+          createFile: (path) {
+            if (path == '${queue.path}.tmp' && ++replacements == 2) {
+              throw const FileSystemException('queue unavailable');
+            }
+            return Zone.root.run(() => File(path));
+          },
+        );
+        expect(replacements, 2);
+        expect(await FlutterAdto().isEnabled(), isTrue);
       },
     );
 
@@ -795,7 +832,6 @@ void main() {
       await h.settle();
       await expectSilent();
       expect(SdkStateStore().unreadable, isTrue);
-      await expectLater(FlutterAdto().setEnabled(true), storageError);
       await comeBack();
       expect(SdkStateStore().unreadable, isFalse);
       await expectSilent();
@@ -812,7 +848,6 @@ void main() {
         '${saved.path}/.adto_sdk_state.json',
       ).writeAsString('{"enabled":true,"customer_id":"old"}');
       await FlutterAdto().initialize(config);
-      await expectLater(FlutterAdto().setEnabled(true), storageError);
       // Held in memory: there is nowhere to record it yet.
       await FlutterAdto().logout();
       await comeBack();
@@ -827,6 +862,19 @@ void main() {
         await File('${saved.path}/.adto_event_queue.jsonl').readAsString(),
         contains('kept'),
       );
+    });
+
+    test('a yes is refused until it is known, and no read stands in', () async {
+      final file = File('${saved.path}/.adto_sdk_state.json');
+      await file.writeAsString('{"enabled":true,"customer_id":"old"}');
+      await FlutterAdto().initialize(config);
+      await expectLater(FlutterAdto().setEnabled(true), storageError);
+      await comeBack();
+      expect(await FlutterAdto().isEnabled(), isFalse);
+      expect(h.paths, isEmpty);
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(await FlutterAdto().isEnabled(), isTrue);
     });
   });
 
@@ -880,19 +928,19 @@ class _LockableFile implements File {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// A file whose replacement waits for [_release] before it is opened.
+/// A file that opens once [_release] answers, and fails if it says false.
 class _HeldFile implements File {
   _HeldFile(this._file, this._release);
 
   final File _file;
-  final Future<void> _release;
+  final Future<bool> _release;
 
   @override
   String get path => _file.path;
 
   @override
   Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
-    await _release;
+    if (!await _release) throw FileSystemException('Cannot open', path);
     return _file.open(mode: mode);
   }
 

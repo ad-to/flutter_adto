@@ -268,11 +268,12 @@ abstract interface class FlutterAdto {
   ///
   /// If the saved choice exists but can't be read (file protection, an I/O or
   /// permission error, an unknown storage folder), collection is off. The SDK
-  /// reads again when the app comes back to the foreground and at the next
-  /// start. [initialize] does not throw for it: links still arrive, tracking
+  /// reads again when the app comes back to the foreground (unless this has
+  /// been called) and at the next start. [initialize] does not throw for it: links still arrive, tracking
   /// and [identify] are ignored, and nothing saved is sent, changed or
-  /// deleted. A damaged file that still names a choice is read as that choice;
-  /// one that doesn't, such as an empty file, keeps collection off until a
+  /// deleted. A file that is not valid JSON (a write cut short) gives the
+  /// choice it still names; one that names none (an empty file), or is valid
+  /// JSON of the wrong shape, keeps collection off until a
   /// call to this succeeds, so pass your consent manager's answer here at every start.
   /// One warning per start is printed even without
   /// [AdtoConfig.enableDebugLogging].
@@ -280,9 +281,9 @@ abstract interface class FlutterAdto {
   /// Calling this over an unreadable choice is a new answer. Either value
   /// discards the events queued earlier; if true cannot delete them, it throws
   /// [AdtoError] of type [AdtoErrorType.configuration] and collection stays
-  /// off, so a later call tries again. Until that deletion succeeds,
-  /// [identify] and tracking calls are ignored, including ones made after
-  /// this call.
+  /// off, so a later call tries again. [identify] and tracking calls are
+  /// ignored until the queue cleanup succeeds, including ones made after this
+  /// call.
   ///
   /// While off, the SDK makes no automatic requests or pasteboard reads.
   /// Parsed links still reach [onLinkClick] without server resolution.

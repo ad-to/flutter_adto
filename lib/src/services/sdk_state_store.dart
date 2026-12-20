@@ -90,8 +90,11 @@ class SdkStateStore {
   bool _logoutPending = false;
   bool _legacyContext = false;
 
-  /// Moves on every answer, so a read that was under way can't undo it.
+  /// Moves on every [setEnabled], so a read that was under way can't undo it.
   int _answers = 0;
+
+  /// A yes came while the choice was unread: no read is applied after it.
+  bool _answeredUnread = false;
   String? _installId;
   String? _lastIdentify;
   LastOpen? _lastOpen;
@@ -151,6 +154,7 @@ class SdkStateStore {
     _corrupt = false;
     _logoutPending = false;
     _legacyContext = false;
+    _answeredUnread = false;
     defaultEnabled = true;
     _installId = null;
     _lastIdentify = null;
@@ -194,12 +198,14 @@ class SdkStateStore {
       _loading ??= _read().whenComplete(() => _loaded = true);
 
   /// Read an [unreadable] state again. True if this read made it readable;
-  /// false if it still can't be read, or [setEnabled] answered first.
-  Future<bool> reload() async => _unreadable && await _read();
+  /// false if it still can't be read, or the app answered first.
+  Future<bool> reload() async =>
+      _unreadable && !_answeredUnread && await _read();
 
-  /// The app has answered, and the answer is still being applied: a read
-  /// under way changes nothing.
-  void supersedeRead() => _answers++;
+  /// The app is saying yes over an unreadable choice, and owes the deletion of
+  /// what was stored before the yes is saved. A saved yes, read now or later
+  /// in this process, must not turn collection on in its place.
+  void answerUnreadable() => _answeredUnread = true;
 
   Future<bool> _read() async {
     final answers = _answers;
@@ -222,7 +228,7 @@ class SdkStateStore {
     } catch (_) {
       failed = true;
     }
-    if (answers != _answers) return false;
+    if (answers != _answers || _answeredUnread) return false;
     if (failed) {
       _unreadable = true;
       _corrupt = false;
