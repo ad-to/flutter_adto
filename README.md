@@ -27,6 +27,8 @@ With [AdTo](https://adto.app) you make links to your app. This package lets your
 - **Know where installs come from.** See which link brought each new user.
 - **Track events.** Sign-ups, purchases and anything else, per link.
 
+From the maker of [flutter_cached_pdfview](https://pub.dev/packages/flutter_cached_pdfview), a PDF viewer with 500+ likes on pub.dev.
+
 ## Install
 
 ```yaml
