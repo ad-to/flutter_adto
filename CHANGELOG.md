@@ -9,14 +9,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`setEnabled(false)` discards data instead of holding it.** This reverses 1.5.0, which
+  kept queued events and held link reports for a later yes. An opt-out now deletes them,
+  forgets the customer, last open and previous screen, and ignores tracking and identity
+  changes until enabled again. What 1.5.0 still holds under a saved no is deleted at the
+  first start after the upgrade. Starting with `enabled: false` still holds activity
+  until the first choice.
 - `setEnabled(false)` stops collection immediately and saves the denial before cleanup.
   It throws an `AdtoError` of type `configuration` if saving fails twice or queue cleanup
   fails. Collection stays off in this process. Startup retries cleanup under a saved
   denial and fails if cleanup cannot finish. A denial that was never saved ends with the
   process: the next launch can send the events queued earlier.
-- Opt-out discards queued events and held link reports, which 1.5.0 kept for a later yes.
-  It forgets the customer, last open and previous screen, and ignores tracking and
-  identity changes until enabled again. Starting with `enabled: false` still holds activity until the first choice.
 - If the saved choice can't be read, the SDK sends nothing until it can, or until a new
   `setEnabled` call succeeds. It reads again when the app comes back to the foreground
   (unless `setEnabled` has been called) and at the next start, and prints one warning
@@ -35,8 +38,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - Resolving a link, which is unsigned, is no longer sent again after a clock refusal.
-- Install attempts, retries and clock corrections stop after opt-out. Event batches,
-  link reports and device pings recheck consent after waiting for device or install data.
+- Install attempts, retries and clock corrections stop after opt-out.
 - While waiting for consent, switching from A to B and back to A credits A. Repeating
   the latest identical `identify` after a restart no longer queues it twice.
 - In-app and platform links reach `onLinkClick` in arrival order even when the first
