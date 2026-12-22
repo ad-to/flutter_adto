@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_adto/flutter_adto.dart';
+import 'package:flutter_adto/src/services/event_queue_service.dart';
 import 'package:flutter_adto/src/services/sdk_state_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -212,6 +213,7 @@ void main() {
     await h.relaunch();
     await FlutterAdto().initialize(_config);
     await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+    expect(EventQueueService().pendingCount, 0);
     expect(await state.readAsString(), isEmpty);
     await FlutterAdto().setEnabled(true);
     await h.settle();
