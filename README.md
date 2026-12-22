@@ -31,7 +31,7 @@ With [AdTo](https://adto.app) you make links to your app. This package lets your
 
 ```yaml
 dependencies:
-  flutter_adto: ^1.4.1
+  flutter_adto: ^1.5.0
 ```
 
 You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
@@ -179,8 +179,14 @@ Events are saved on the phone and sent in batches. The dashboard shows them per 
 
 ```dart
 // Call after sign-up, after every sign-in, and at launch when a session is restored.
-// Pass name, email and phone whenever the app has them; leave out the ones it doesn't.
-await adto.identify(customerId: user.id, name: user.name, email: user.email, phone: user.phone);
+// Pass name, email, phone and gender whenever the app has them; leave out the ones it doesn't.
+await adto.identify(
+  customerId: user.id,
+  name: user.name,
+  email: user.email,
+  phone: user.phone,
+  gender: user.gender, // AdtoGender.female or AdtoGender.male
+);
 
 // A purchase. The same transactionId is counted only once.
 await adto.trackConversion(

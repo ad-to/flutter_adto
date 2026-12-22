@@ -224,7 +224,8 @@ class EventQueueService {
           last['customer_id'] == event['customer_id'] &&
           last['name'] == event['name'] &&
           last['email'] == event['email'] &&
-          last['phone'] == event['phone']) {
+          last['phone'] == event['phone'] &&
+          last['gender'] == event['gender']) {
         return;
       }
     }

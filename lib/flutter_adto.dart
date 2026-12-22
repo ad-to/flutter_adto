@@ -174,19 +174,23 @@ abstract interface class FlutterAdto {
   /// and stored server-side with the customer record. Later conversion and
   /// custom events carry the id until [logout] or an explicit opt-out.
   ///
+  /// [gender]: The customer's gender, sent to Meta with the customer's
+  /// other details.
+  ///
   /// The first identify of a new [customerId] on a fresh install (≤ 30 days)
   /// is the customer's 'signup' lead — call it right after signup and login.
   /// Existing users identified for the first time on an older install are
   /// not counted.
   ///
-  /// A repeat call with the same [customerId], [name], [email] and [phone]
-  /// as the last one is skipped, so calling this on every launch is safe;
-  /// changing any field (or a [logout]) sends a new identify.
+  /// A repeat call with the same [customerId], [name], [email], [phone] and
+  /// [gender] as the last one is skipped, so calling this on every launch is
+  /// safe; changing any field (or a [logout]) sends a new identify.
   Future<void> identify({
     required String customerId,
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   });
 
   /// Track a revenue conversion; revenue reaches the dashboard's per-link

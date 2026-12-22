@@ -108,6 +108,7 @@ class _Probe implements FlutterAdto {
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   }) => _no;
   @override
   Future<void> trackConversion({
@@ -241,6 +242,7 @@ void surface(FlutterAdto d) {
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   })
   identify = d.identify;
   final Future<void> Function({

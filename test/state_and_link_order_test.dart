@@ -97,6 +97,127 @@ void main() {
     expect(_sentEvents(h), hasLength(1));
   });
 
+  test('a pending identify that changes only the gender is kept, '
+      'including a change back', () async {
+    await FlutterAdto().initialize(_waiting);
+    for (final gender in [
+      AdtoGender.female,
+      AdtoGender.male,
+      AdtoGender.female,
+      AdtoGender.female,
+      null,
+      null,
+    ]) {
+      await FlutterAdto().identify(customerId: 'A', gender: gender);
+    }
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm', 'f', null]);
+  });
+
+  test(
+    'switching customers and back while pending keeps each gender',
+    () async {
+      await FlutterAdto().initialize(_waiting);
+      for (final (id, gender) in [
+        ('A', AdtoGender.female),
+        ('B', AdtoGender.male),
+        ('A', AdtoGender.female),
+        ('A', AdtoGender.female),
+      ]) {
+        await FlutterAdto().identify(customerId: id, gender: gender);
+      }
+      await FlutterAdto().trackEvent('cart');
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(_sentEvents(h).map((e) => (e['customer_id'], e['gender'])), [
+        ('A', 'f'),
+        ('B', 'm'),
+        ('A', 'f'),
+        ('A', null), // the cart event: a gender goes on identify only
+      ]);
+    },
+  );
+
+  test(
+    'a pending gender is compared with the saved queue on restart',
+    () async {
+      await FlutterAdto().initialize(_waiting);
+      await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+      await h.relaunch();
+      await FlutterAdto().initialize(_waiting);
+      await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+      await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.male);
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm']);
+    },
+  );
+
+  test('a no discards a pending identify with its gender', () async {
+    await FlutterAdto().initialize(_waiting);
+    await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+    final queue = File('${h.dir.path}/.adto_event_queue.jsonl');
+    expect(await queue.readAsString(), contains('"gender":"f"'));
+    await FlutterAdto().setEnabled(false);
+    await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.male);
+    expect(await queue.readAsString(), isEmpty);
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), isEmpty);
+  });
+
+  test('opt-out forgets the gender, so the same identify is sent again '
+      'after a new yes', () async {
+    final state = File('${h.dir.path}/.adto_sdk_state.json');
+    Future<Map> saved() async => jsonDecode(await state.readAsString()) as Map;
+    Future<void> identify() =>
+        FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+
+    await FlutterAdto().initialize(_config);
+    await identify();
+    await FlutterAdto().flush();
+    await h.settle();
+    expect(_sentEvents(h).single['gender'], 'f');
+    expect(jsonDecode((await saved())['last_identify'] as String).last, 'f');
+
+    // One more identify is still being saved as the opt-out arrives.
+    final inFlight = FlutterAdto().identify(
+      customerId: 'A',
+      gender: AdtoGender.male,
+    );
+    await FlutterAdto().setEnabled(false);
+    await inFlight;
+    await identify();
+    expect(SdkStateStore().lastIdentify, isNull);
+    expect((await saved()).keys, isNot(contains('last_identify')));
+    expect((await saved()).keys, isNot(contains('customer_id')));
+
+    await h.relaunch();
+    await FlutterAdto().initialize(_config);
+    await identify();
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), isEmpty);
+    await identify();
+    await FlutterAdto().flush();
+    await h.settle();
+    expect(_sentEvents(h).single['gender'], 'f');
+  });
+
+  test('an identify with a gender is ignored while the saved choice '
+      'cannot be read', () async {
+    final state = File('${h.dir.path}/.adto_sdk_state.json');
+    await state.writeAsString('');
+    await h.relaunch();
+    await FlutterAdto().initialize(_config);
+    await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+    expect(await state.readAsString(), isEmpty);
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), isEmpty);
+  });
+
   test('a slow handleUrl emits before a later platform link', () async {
     await FlutterAdto().initialize(_config);
     final slow = Completer<void>();

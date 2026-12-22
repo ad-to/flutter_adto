@@ -2755,11 +2755,22 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   }) async {
     _ensureInitialized();
     if (_sdkState.denied) return;
     final generation = _consentGeneration;
-    final identifyKey = jsonEncode([customerId, name, email, phone]);
+    // Skip the event when the customer and fields match the last identify,
+    // so apps can call this on every launch without duplicate rows. The key
+    // of an identify without a gender is the one earlier versions wrote, so
+    // upgrading the SDK alone sends none.
+    final identifyKey = jsonEncode([
+      customerId,
+      name,
+      email,
+      phone,
+      if (gender != null) gender.wire,
+    ]);
     if (identifyKey == _sdkState.lastIdentify) return;
     // An identify held before consent may expire unsent. Only deduplicate
     // it while it is actually queued, and never across a logout.
@@ -2776,6 +2787,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (name != null) 'name': name,
       if (email != null) 'email': email,
       if (phone != null) 'phone': phone,
+      if (gender != null) 'gender': gender.wire,
     }, deduplicateIdentify: pendingRepeat);
   }
 
