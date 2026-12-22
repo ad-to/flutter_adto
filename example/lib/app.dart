@@ -52,8 +52,8 @@ class TrailsApp extends ChangeNotifier {
 
   Future<void> start({bool readAdId = false}) async {
     if (envApiKey.isEmpty) return;
-    // Subscribe before initialize: the link that opened the app is
-    // reported while it runs.
+    // Subscribe before initialize(), so no link is missed. A later
+    // subscription still gets the launch link if it comes within 60 seconds.
     _subscriptions.add(adto.onLinkClick.listen(_onLink));
     // Fires again when a late signal (a store referrer that answered after
     // the registration, a link pasted with AdtoPasteButton) upgrades it.

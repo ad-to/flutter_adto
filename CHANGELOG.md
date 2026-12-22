@@ -5,7 +5,101 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.5.0] - 2026-12-21
+
+### Added
+
+- `identify()` takes an optional `gender` (`AdtoGender.female` or `AdtoGender.male`).
+- Custom implementations of `FlutterAdto`, including test fakes, must add `gender` to
+  `identify`.
+
+### Changed
+
+- **`setEnabled(false)` holds data instead of discarding it.** Events tracked while
+  collection is off stay on the device for up to 7 days, and links that open the app stay
+  in memory for this process; both are sent if the user turns collection back on. The
+  `setEnabled` documentation used to say new events were discarded and the queue cleared.
+- **`getInitialLink()` no longer hangs on a stalled platform read.** After 1.5 seconds it
+  returns a click with an error instead.
+
+### Fixed
+
+- **The first listener can subscribe after `initialize()`.** With no `onLinkClick`
+  listener, the SDK holds the most recent valid click and delivers it to the first
+  listener that subscribes within 60 seconds. A click already returned by `handleUrl`
+  or `getInitialLink()` is not held, and `handleUrl` drops an older held one.
+- **The launch link counts once.** Reading `getInitialLink()` and receiving the same link
+  from app_links now produce one click and one app open, whichever arrives first.
+  An active `onLinkClick` listener receives one event.
+- **`initialize()` no longer waits for link resolution.** Incoming links have 4 seconds
+  instead of 30 to resolve, including any custom-domain account lookup. If time runs out,
+  the app receives the link without `linkResolution`. The event can arrive before or
+  after `initialize()` returns.
+- **Links received during startup keep their arrival times and order.** The SDK listens
+  from the start of `initialize()`. If the platform stalls while reading the launch link,
+  the SDK releases waiting links after 1.5 seconds and still handles a late answer.
+- **Saving the event queue is atomic.** Writes run one at a time and replace the queue
+  file in one step, so an interrupted write leaves the previous file intact.
+- **A full queue no longer loses unsent events when a batch finishes.** Concurrent
+  flushes wait for the same send. A stalled device ID lookup no longer blocks delivery.
+- **Invalid event data no longer throws from `trackEvent` or `trackConversion`.**
+  Dates become ISO-8601 UTC strings, enums use their names and objects with `toJson()`
+  use its result. Unsupported values, including cycles and non-finite numbers, are
+  omitted or replaced by null in lists. A conversion with non-finite revenue is skipped.
+- **Pending requests respect changes to consent.** Event batches, link reports and device
+  pings check consent again after waiting for install or device details. Events tracked
+  while collection is off stay on the device for up to 7 days. Enabling collection
+  resumes delivery even if a previous flush was still waiting. A repeat `identify` while
+  collection is off is skipped instead of queued once per call.
+- **The saved SDK state is written atomically, one write at a time.** Two writes close
+  together, such as the install id and the launch link after consent, could leave a mixed
+  file and lose the consent choice, customer id and install id on the next launch.
+- **A link passed to `handleUrl` reaches `onLinkClick` after an earlier link that is still
+  resolving**, so a slow launch link cannot route the app back after a later tap.
+
+## [1.4.1] - 2026-12-14
+
+### Fixed
+
+- **pub.dev's static analysis passes again.** Doc comments that pub.dev read as HTML, and
+  `if`, `for` and `while` bodies without braces, are fixed. No API or behaviour change.
+
+### Changed
+
+- **CI runs the lints pub.dev checks.** `analysis_options.yaml` includes `package:lints/core.yaml`
+  instead of `flutter_lints`, so a lint pub.dev would report fails the build first.
+
+### Added
+
+- An example for `flutter_adto_adid` that shows how to use the advertising ID provider with
+  flutter_adto.
+
+## [1.4.0] - 2026-12-14
+
+### Added
+
+- **A URL per platform for phones without the app.** `createLink` and `updateLink` take
+  `iosRedirectUrl` and `androidRedirectUrl`, and `AdtoLink` and `AdtoRoutingRule` read them.
+  On create, omitting a platform URL leaves its link-level override unset unless `redirectUrl`
+  supplies it. On update, omission keeps the saved URL unless the shorthand supplies it, and
+  `''` clears it. A matching rule can provide its own URL, with unset fields using the link's
+  values.
+- Custom implementations of `FlutterAdto`, including test fakes, must add `iosRedirectUrl` and
+  `androidRedirectUrl` to `createLink` and `updateLink`.
+- **`AdtoAppInstallResponse.countedAs`** says what the install counts as in AdTo's reports:
+  `'install'`, `'reinstall'` or `'update'`. A reinstall after a long absence (the periods are
+  set per app on AdTo) counts as a new install: `countedAs` reads `'install'` while
+  `isReinstall` stays `true`.
+
+### Deprecated
+
+- **`redirectUrl`**, the one URL both platforms shared. As a `createLink` or `updateLink`
+  argument it still sends `redirect_url`, which the server reads as both platforms' URL (a
+  platform given its own URL in the same call keeps it). `AdtoLink.redirectUrl` and
+  `AdtoRoutingRule.redirectUrl` are always `null`. Read the two new fields. The next major
+  version will remove `redirectUrl`.
+
+## [1.3.0] - 2026-12-11
 
 ### Added
 

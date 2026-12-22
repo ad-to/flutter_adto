@@ -25,6 +25,11 @@ abstract interface class FlutterAdto {
   /// Create a permanent link. Only [slug] is required: a null [target]
   /// inherits the app's fallback URL. The routing, social-preview and
   /// tracking fields match the dashboard's create form.
+  ///
+  /// [iosRedirectUrl] and [androidRedirectUrl] are where an iPhone or iPad,
+  /// and an Android phone, without the app go when the link supplies the
+  /// destination. An omitted field leaves that override unset unless the
+  /// deprecated [redirectUrl] supplies it.
   Future<AdtoLink> createLink({
     required String slug,
     String? target,
@@ -32,6 +37,11 @@ abstract interface class FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -62,12 +72,19 @@ abstract interface class FlutterAdto {
 
   /// Update a permanent link. A null argument keeps the stored value; pass
   /// `''` to clear a field (e.g. `target: ''` to inherit the app fallback).
+  /// For [iosRedirectUrl] and [androidRedirectUrl], the deprecated
+  /// [redirectUrl] sets or clears each platform omitted from the call.
   Future<AdtoLink> updateLink(
     String slug, {
     String? target,
     Map<String, dynamic>? metadata,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -122,7 +139,11 @@ abstract interface class FlutterAdto {
   /// Resolve a link by username and slug (public endpoint)
   Future<AdtoLinkResolution> resolveLink(String username, String slug);
 
-  /// Stream of incoming link clicks
+  /// Broadcasts incoming link clicks. With no listener, the SDK holds the
+  /// most recent valid click and delivers it to the first listener that
+  /// subscribes within 60 seconds, even after [initialize] returns. A
+  /// [handleUrl] click is not held. Route on this stream or on
+  /// [getInitialLink], not both.
   Stream<AdtoLinkClick> get onLinkClick;
 
   /// Stream of app install events
@@ -131,14 +152,18 @@ abstract interface class FlutterAdto {
   /// Get the current app install response (if available)
   AdtoAppInstallResponse? get currentAppInstall;
 
-  /// Get the initial link if app was opened via a link
+  /// Returns the latest click for the launch URL, or null if the app was not
+  /// opened by a link. A click read this way is not held for a later
+  /// [onLinkClick] listener.
   Future<AdtoLinkClick?> getInitialLink();
 
   /// An AdTo link tapped inside the app's own UI, such as a link in
   /// a chat message or a feed. iOS and Android never hand a Universal Link or
   /// an App Link back to the app that shows it, so pass the URL here: it is
   /// routed like a link that opened the app ([onLinkClick] emits it, with
-  /// `inApp` true, once), and counted as an app open, not as a click.
+  /// `inApp` true, once), and counted as an app open, not as a click. The
+  /// return value is that click: it is not replayed to a listener that
+  /// subscribes later.
   /// Returns null for a URL that is not an AdTo link (open
   /// it yourself) and for an authentication callback.
   Future<AdtoLinkClick?> handleUrl(String url);
@@ -149,19 +174,23 @@ abstract interface class FlutterAdto {
   /// and stored server-side with the customer record. Later conversion and
   /// custom events carry the id until [logout].
   ///
+  /// [gender]: The customer's gender, sent to Meta with the customer's
+  /// other details.
+  ///
   /// The first identify of a new [customerId] on a fresh install (≤ 30 days)
   /// is the customer's 'signup' lead — call it right after signup and login.
   /// Existing users identified for the first time on an older install are
   /// not counted.
   ///
-  /// A repeat call with the same [customerId], [name], [email] and [phone]
-  /// as the last one is skipped, so calling this on every launch is safe;
-  /// changing any field (or a [logout]) sends a new identify.
+  /// A repeat call with the same [customerId], [name], [email], [phone] and
+  /// [gender] as the last one is skipped, so calling this on every launch is
+  /// safe; changing any field (or a [logout]) sends a new identify.
   Future<void> identify({
     required String customerId,
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   });
 
   /// Track a revenue conversion; revenue reaches the dashboard's per-link
@@ -179,6 +208,10 @@ abstract interface class FlutterAdto {
   /// `verificationData.serverVerificationData`): the server verifies Apple's
   /// signature and takes the transaction id, price and currency from it, so
   /// the purchase counts as store-verified.
+  ///
+  /// A [revenue] that is NaN or infinite is no amount: nothing is tracked
+  /// (a debug log says why). [metadata] is made JSON-safe as in
+  /// [trackEvent].
   Future<void> trackConversion({
     required double revenue,
     String? currency,
@@ -195,6 +228,11 @@ abstract interface class FlutterAdto {
   });
 
   /// Track a custom event.
+  ///
+  /// [data] is sent as JSON: a `DateTime` as its ISO-8601 UTC string, an
+  /// enum as its name, an object with `toJson()` as what that returns. NaN
+  /// and infinite numbers and any other object are left out (null inside a
+  /// list), so a value JSON cannot carry never throws or loses the event.
   Future<void> trackEvent(String eventName, {Map<String, dynamic>? data});
 
   /// Report a screen the app showed: the dashboard lists the screens
@@ -215,13 +253,15 @@ abstract interface class FlutterAdto {
   /// Turn all SDK collection off (false) or back on (true). The choice is
   /// persisted, so it holds across restarts until changed.
   ///
-  /// While disabled the SDK records nothing: no click or app-open reports, no
-  /// install registration, no late claims, no pasteboard reads, no device
-  /// pings, and new events are discarded (the queue is cleared when
-  /// disabling). Incoming links are still parsed and delivered to
-  /// [onLinkClick]. Enabling again registers the install if it never was:
-  /// the store referrer still attributes it deterministically, while the
-  /// fingerprint window may have passed.
+  /// While disabled the SDK sends nothing on its own: no click or app-open
+  /// reports, no install registration, no late claims, no pasteboard reads
+  /// and no device pings. Events you track are held in the on-disk queue for
+  /// up to 7 days, and incoming links are still parsed and delivered to
+  /// [onLinkClick], their click and open held in memory for this process.
+  /// Enabling again sends the held events, reports the held links and
+  /// registers the install if it never was: the store referrer still
+  /// attributes it deterministically, while the fingerprint window may have
+  /// passed. Events held longer than 7 days are dropped, never sent.
   Future<void> setEnabled(bool enabled);
 
   /// Whether collection is enabled (see [setEnabled]). True by default.

@@ -15,6 +15,18 @@ class AdtoRoutingRule {
   final DateTime? startsAt;
   final DateTime? endsAt;
   final String? target;
+
+  /// Where an iPhone or iPad without the app goes on a tap this rule
+  /// matches (null: the link's own [AdtoLink.iosRedirectUrl]).
+  final String? iosRedirectUrl;
+
+  /// Where an Android phone without the app goes on a tap this rule
+  /// matches (null: the link's own [AdtoLink.androidRedirectUrl]).
+  final String? androidRedirectUrl;
+
+  /// Null from servers that return per-platform URLs, which omit this key
+  /// in rules. Older servers can return a shared URL here.
+  @Deprecated('Read iosRedirectUrl and androidRedirectUrl.')
   final String? redirectUrl;
   final String? fallbackUrl;
   final String? iosDeepLinkPath;
@@ -28,7 +40,9 @@ class AdtoRoutingRule {
     this.startsAt,
     this.endsAt,
     this.target,
-    this.redirectUrl,
+    this.iosRedirectUrl,
+    this.androidRedirectUrl,
+    @Deprecated('Pass iosRedirectUrl and androidRedirectUrl.') this.redirectUrl,
     this.fallbackUrl,
     this.iosDeepLinkPath,
     this.androidDeepLinkPath,
@@ -47,6 +61,8 @@ class AdtoRoutingRule {
       startsAt: time('starts_at'),
       endsAt: time('ends_at'),
       target: json['target'] as String?,
+      iosRedirectUrl: json['ios_redirect_url'] as String?,
+      androidRedirectUrl: json['android_redirect_url'] as String?,
       redirectUrl: json['redirect_url'] as String?,
       fallbackUrl: json['fallback_url'] as String?,
       iosDeepLinkPath: json['ios_deep_link_path'] as String?,

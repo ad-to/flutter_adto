@@ -54,6 +54,7 @@ void main() {
     expect(r.routing?.slug, 'promo');
     expect(r.routing?.confidence, 'guaranteed');
     expect(r.isReinstall, isFalse);
+    expect(r.countedAs, 'install');
     expect(r.network, isNull);
   });
 
@@ -126,6 +127,12 @@ void main() {
     expect(l.appendClickId, isNull);
     expect(l.forwardQuery, isNull);
     expect(l.createdVia, 'api');
+    // A URL per platform without the app; the old shared key stays, null.
+    expect(fixture('link'), containsPair('ios_redirect_url', null));
+    expect(fixture('link'), containsPair('android_redirect_url', null));
+    expect(fixture('link'), containsPair('redirect_url', null));
+    expect(l.iosRedirectUrl, isNull);
+    expect(l.androidRedirectUrl, isNull);
     expect(l.routingRules, isNull);
     expect(l.templateId, isNull);
     expect(l.utmSource, isNull);

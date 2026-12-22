@@ -140,8 +140,9 @@ class InstallReferrerService {
     bool? isAndroid,
   }) async {
     final android = isAndroid ?? Platform.isAndroid;
-    if (!android)
+    if (!android) {
       return const ReferrerRead(ReferrerResult.none(ReferrerStatus.notAndroid));
+    }
     final watch = Stopwatch()..start();
 
     if (provider != null) {
@@ -224,8 +225,9 @@ class InstallReferrerService {
   }
 
   static ReferrerResult _fromRaw(Map<String, StoreReferrer>? raw, int waitMs) {
-    if (raw == null)
+    if (raw == null) {
       return ReferrerResult.none(ReferrerStatus.notAvailable, waitMs: waitMs);
+    }
     return pickWinner(raw, waitMs: waitMs);
   }
 
@@ -275,11 +277,12 @@ class InstallReferrerService {
     // feature_not_supported, …); without a Play entry take the first one.
     final play = all['google_play'];
     final primary = play ?? (all.values.isEmpty ? null : all.values.first);
-    if (primary == null)
+    if (primary == null) {
       return ReferrerResult.none(
         ReferrerStatus.notAvailable,
         waitMs: totalWait,
       );
+    }
     var status = primary.status;
     // A Play read that returned its organic marker (or an empty string
     // with status ok) is an organic install, whatever the native side

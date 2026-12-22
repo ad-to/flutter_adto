@@ -25,6 +25,8 @@ class _Probe implements FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -49,6 +51,8 @@ class _Probe implements FlutterAdto {
     Map<String, dynamic>? metadata,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -104,6 +108,7 @@ class _Probe implements FlutterAdto {
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   }) => _no;
   @override
   Future<void> trackConversion({
@@ -168,6 +173,8 @@ void surface(FlutterAdto d) {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -185,6 +192,8 @@ void surface(FlutterAdto d) {
     Map<String, dynamic>? metadata,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -233,6 +242,7 @@ void surface(FlutterAdto d) {
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   })
   identify = d.identify;
   final Future<void> Function({

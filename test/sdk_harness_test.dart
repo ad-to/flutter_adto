@@ -28,6 +28,27 @@ class Harness {
   late Directory dir;
   String? initialLink;
 
+  /// Replay [initialLink] on the link stream as soon as the SDK listens, as
+  /// app_links 7 does on both platforms (it holds the launch link until
+  /// Dart first listens).
+  bool replayInitialLinkOnListen = false;
+
+  /// When set, getInitialLink answers only once this completes.
+  Completer<void>? initialLinkHold;
+
+  /// Whether the SDK listens to the link stream.
+  bool get listeningToLinks => _linkSink != null;
+  MockStreamHandlerEventSink? _linkSink;
+
+  /// Deliver [url] on the link stream, as app_links does for a link that
+  /// opens the running app. Lost while the SDK does not listen yet, as
+  /// with app_links before 7.2.2 (it kept only the launch link until Dart
+  /// listened) or when the host app listened first.
+  void emitLink(String url) => _linkSink?.success(url);
+
+  /// What the native getLaunchInfo answers for a launch from recents.
+  bool launchedFromHistory = false;
+
   /// What the native getDeviceId answers (null: nothing).
   String? deviceId;
 
@@ -88,6 +109,8 @@ class Harness {
     // device id and the pasteboard's counter when a test sets them.
     messenger.setMockMethodCallHandler(_identifiers, (call) async {
       switch (call.method) {
+        case 'getLaunchInfo':
+          return launchedFromHistory ? {'fromHistory': true} : null;
         case 'getDeviceId':
           return deviceIdHold != null ? deviceIdHold!.future : deviceId;
         case 'pasteboardChangeCount':
@@ -106,11 +129,22 @@ class Harness {
     });
     messenger.setMockMethodCallHandler(
       const MethodChannel('com.llfbandit.app_links/messages'),
-      (call) async => call.method == 'getInitialLink' ? initialLink : null,
+      (call) async {
+        if (call.method != 'getInitialLink') return null;
+        await initialLinkHold?.future;
+        return initialLink;
+      },
     );
     messenger.setMockStreamHandler(
       const EventChannel('com.llfbandit.app_links/events'),
-      MockStreamHandler.inline(onListen: (_, _) {}),
+      MockStreamHandler.inline(
+        onListen: (_, sink) {
+          _linkSink = sink;
+          final launch = initialLink;
+          if (replayInitialLinkOnListen && launch != null) sink.success(launch);
+        },
+        onCancel: (_) => _linkSink = null,
+      ),
     );
     messenger.setMockMethodCallHandler(
       const MethodChannel('dev.fluttercommunity.plus/connectivity'),
@@ -146,6 +180,10 @@ class Harness {
       return http.Response('{"ok":true}', 200, headers: json);
     });
     FlutterAdtoImpl.resetForTest(httpClient: _client);
+    // The replaced SDK stops listening for links; let that finish before
+    // the next one listens (app_links forgets a subscription made while
+    // its cancel is under way).
+    await pumpEventQueue();
   }
 
   late http.Client _client;
@@ -169,6 +207,10 @@ class Harness {
     SdkConfigStore().resetForTest(directoryProvider: provider);
     DeviceIdentityService().resetForTest();
     FlutterAdtoImpl.resetForTest(httpClient: _client);
+    // The replaced SDK stops listening for links; let that finish before
+    // the next one listens (app_links forgets a subscription made while
+    // its cancel is under way).
+    await pumpEventQueue();
     requests.clear();
   }
 
@@ -241,6 +283,638 @@ void main() {
     await h.settle();
     expect(h.paths, contains('POST /api/v1/clicks'));
     expect(h.paths, contains('POST /api/v1/app-opens'));
+  });
+
+  group('onLinkClick with no listener', () {
+    const launch = 'https://demo.adto.app/spring';
+    const later = 'https://demo.adto.app/summer';
+
+    Future<void> start() async {
+      h.initialLink = launch;
+      h.replayInitialLinkOnListen = true;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+    }
+
+    /// Holds the resolution of [slug] back until the returned one completes.
+    Completer<void> stallResolve(String slug) {
+      final gate = Completer<void>();
+      h.answer = (request) async {
+        final path = request.url.path;
+        if (path.startsWith('/api/v1/resolve/') && path.endsWith('/$slug')) {
+          await gate.future;
+        }
+        return null;
+      };
+      return gate;
+    }
+
+    /// The SDK's clock, moved by the returned function.
+    void Function(Duration) fakeClock() {
+      var now = DateTime.utc(2026);
+      FlutterAdtoImpl.instance.linkNow = () => now;
+      return (by) => now = now.add(by);
+    }
+
+    String? heldSlug() => FlutterAdtoImpl.instance.debugHeldClick?.slug;
+
+    Future<List<AdtoLinkClick>> listen() async {
+      final clicks = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+      expect(clicks, isEmpty, reason: 'delivery stays asynchronous');
+      await pumpEventQueue();
+      await sub.cancel();
+      return clicks;
+    }
+
+    test('the first late listener gets the launch link, once', () async {
+      await start();
+      expect((await listen()).single.slug, 'spring');
+      expect(await listen(), isEmpty);
+    });
+
+    test('cancelling before delivery keeps the click', () async {
+      await start();
+      final cancelled = <AdtoLinkClick>[];
+      await FlutterAdto().onLinkClick.listen(cancelled.add).cancel();
+      await pumpEventQueue();
+      expect(cancelled, isEmpty);
+      expect((await listen()).single.slug, 'spring');
+    });
+
+    test('a repeat after the early listener leaves is skipped', () async {
+      final clicks = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+      await start();
+      await sub.cancel();
+      expect(clicks.single.slug, 'spring');
+      h.emitLink(launch);
+      await h.settle();
+      expect(await listen(), isEmpty);
+    });
+
+    test('a held link is still delivered just before 60 seconds', () async {
+      final advance = fakeClock();
+      await start();
+      advance(const Duration(milliseconds: 59999));
+      expect((await listen()).single.slug, 'spring');
+    });
+
+    test('a held link expires at 60 seconds', () async {
+      final advance = fakeClock();
+      await start();
+      advance(const Duration(seconds: 60));
+      expect(await listen(), isEmpty);
+      expect(heldSlug(), isNull);
+      expect((await FlutterAdto().getInitialLink())?.slug, 'spring');
+    });
+
+    test('the 60 seconds start when the click is held', () async {
+      final advance = fakeClock();
+      final resolve = stallResolve('spring');
+      h.initialLink = launch;
+      await FlutterAdto().initialize(config);
+      advance(const Duration(seconds: 30));
+      resolve.complete();
+      await h.settle();
+      advance(const Duration(seconds: 59));
+      expect((await listen()).single.slug, 'spring');
+    });
+
+    test('a later tap on the same URL is a new click', () async {
+      var now = DateTime.utc(2026);
+      FlutterAdtoImpl.instance.linkNow = () => now;
+      await start();
+      final initial = await FlutterAdto().getInitialLink();
+      now = now.add(const Duration(seconds: 11));
+      h.emitLink(launch);
+      await h.settle();
+      final next = (await listen()).single;
+      expect(next.originalUrl, launch);
+      expect(next, isNot(same(initial)));
+    });
+
+    test('a handleUrl click is not held and drops an older one', () async {
+      await start();
+      expect(heldSlug(), 'spring');
+      expect((await FlutterAdto().handleUrl(later))?.slug, 'summer');
+      await h.settle();
+      expect(heldSlug(), isNull);
+      expect(await listen(), isEmpty);
+    });
+
+    test(
+      'a handleUrl repeat of an older link drops a newer held one',
+      () async {
+        await start();
+        h.emitLink(later);
+        await h.settle();
+        expect((await FlutterAdto().handleUrl(launch))?.slug, 'spring');
+        expect(await listen(), isEmpty);
+      },
+    );
+
+    test('a slow handleUrl does not replace a newer held link', () async {
+      await start();
+      final resolve = stallResolve('winter');
+      final inApp = FlutterAdto().handleUrl('https://demo.adto.app/winter');
+      h.emitLink(later);
+      await h.settle();
+      resolve.complete();
+      expect((await inApp)?.slug, 'winter');
+      await pumpEventQueue();
+      expect((await listen()).single.slug, 'summer');
+    });
+
+    test(
+      'a launch link still resolving does not replace a later tap',
+      () async {
+        final resolve = stallResolve('spring');
+        h.initialLink = launch;
+        await FlutterAdto().initialize(config);
+        h.emitLink(later);
+        await pumpEventQueue();
+        resolve.complete();
+        await h.settle();
+        expect((await listen()).single.slug, 'summer');
+      },
+    );
+
+    test(
+      'a link older than a handleUrl click is not held when it resolves',
+      () async {
+        final resolve = stallResolve('spring');
+        h.initialLink = launch;
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().handleUrl(later);
+        resolve.complete();
+        await h.settle();
+        expect(heldSlug(), isNull);
+        expect(await listen(), isEmpty);
+      },
+    );
+
+    test('a late launch link is not held after a newer one was delivered to a '
+        'listener that left', () async {
+      h.initialLink = launch;
+      h.initialLinkHold = Completer<void>();
+      final clicks = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+      // Returns once the platform read of the launch link has stalled.
+      await FlutterAdto().initialize(config);
+      h.emitLink(later);
+      await h.settle();
+      await sub.cancel();
+      expect(clicks.single.slug, 'summer');
+      h.initialLinkHold!.complete();
+      await h.settle();
+      expect(h.paths.where((p) => p == 'POST /api/v1/clicks'), hasLength(2));
+      expect(heldSlug(), isNull);
+      expect(await listen(), isEmpty);
+    });
+
+    test('an older launch read does not erase a newer same-URL tap', () async {
+      final advance = fakeClock();
+      final resolve = Completer<void>();
+      var stalled = false;
+      h.answer = (request) async {
+        if (!stalled && request.url.path.startsWith('/api/v1/resolve/')) {
+          stalled = true;
+          await resolve.future;
+        }
+        return null;
+      };
+      h.initialLink = launch;
+      await FlutterAdto().initialize(config);
+      final initial = FlutterAdto().getInitialLink();
+      await pumpEventQueue();
+      advance(const Duration(seconds: 11));
+      h.emitLink(launch);
+      await h.settle();
+      resolve.complete();
+      final read = await initial;
+      await h.settle();
+      final next = (await listen()).single;
+      expect(next, isNot(same(read)));
+    });
+
+    test('a launch from recents is not held for a late listener', () async {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
+      h.launchedFromHistory = true;
+      await start();
+      expect(heldSlug(), isNull);
+      expect(await listen(), isEmpty);
+      expect(await FlutterAdto().getInitialLink(), isNull);
+    });
+
+    test('a launch link read while resolving is not held afterwards', () async {
+      h.initialLink = launch;
+      final resolve = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path.startsWith('/api/v1/resolve/')) {
+          await resolve.future;
+        }
+        return null;
+      };
+      await FlutterAdto().initialize(config);
+      final initial = FlutterAdto().getInitialLink();
+      await pumpEventQueue();
+      resolve.complete();
+      expect((await initial)?.slug, 'spring');
+      await pumpEventQueue();
+      expect(await listen(), isEmpty);
+    });
+
+    test('replaying a parked report does not route its link again', () async {
+      await SdkStateStore().setEnabled(false);
+      await start();
+      expect(h.paths, isEmpty);
+      expect((await listen()).single.slug, 'spring');
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(h.paths, contains('POST /api/v1/clicks'));
+      expect(await listen(), isEmpty);
+    });
+
+    test('getInitialLink consumes the held click only once', () async {
+      await start();
+      final initial = await FlutterAdto().getInitialLink();
+      expect(initial?.slug, 'spring');
+      expect(await listen(), isEmpty);
+      expect(await FlutterAdto().getInitialLink(), same(initial));
+    });
+
+    test(
+      'reading the launch link leaves the latest tap for the listener',
+      () async {
+        await start();
+        h.emitLink(later);
+        await h.settle();
+        expect((await FlutterAdto().getInitialLink())?.slug, 'spring');
+        expect((await listen()).single.slug, 'summer');
+      },
+    );
+
+    test('errors and sensitive links do not replace a held click', () async {
+      await start();
+      h.emitLink('https://example.org/not-adto');
+      h.emitLink('$later?access_token=secret');
+      await h.settle();
+      expect((await listen()).single.slug, 'spring');
+    });
+
+    test('dispose drops a held click', () async {
+      await start();
+      expect(heldSlug(), 'spring');
+      await FlutterAdto().dispose();
+      expect(heldSlug(), isNull);
+    });
+
+    test(
+      'a link still resolving at dispose is never delivered or held',
+      () async {
+        final resolve = stallResolve('spring');
+        h.initialLink = launch;
+        await FlutterAdto().initialize(config);
+        final clicks = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(clicks.add);
+        final disposed = FlutterAdto().dispose();
+        resolve.complete();
+        await disposed;
+        await h.settle();
+        await sub.cancel();
+        expect(clicks, isEmpty);
+        expect(heldSlug(), isNull);
+      },
+    );
+  });
+
+  group('the launch link replayed on the stream', () {
+    const launch = 'https://demo.adto.app/spring';
+
+    int count(String path) => h.paths.where((p) => p == path).length;
+
+    test(
+      'is one click, one open and one onLinkClick when the replay comes first',
+      () async {
+        h.initialLink = launch;
+        h.replayInitialLinkOnListen = true;
+        // getInitialLink answers after the stream's replay has arrived.
+        h.initialLinkHold = Completer<void>();
+        final emitted = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+        final init = FlutterAdto().initialize(config);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(h.listeningToLinks, isTrue);
+        h.initialLinkHold!.complete();
+        await init;
+        await h.settle();
+        await sub.cancel();
+
+        expect(count('POST /api/v1/clicks'), 1);
+        expect(count('POST /api/v1/app-opens'), 1);
+        expect(emitted, hasLength(1));
+        // The host's own getInitialLink() resolves to the same click.
+        expect(await FlutterAdto().getInitialLink(), same(emitted.single));
+        await h.settle();
+        expect(count('POST /api/v1/clicks'), 1);
+      },
+    );
+
+    test(
+      'is one click, one open and one onLinkClick when it comes at once',
+      () async {
+        h.initialLink = launch;
+        h.replayInitialLinkOnListen = true;
+        final emitted = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        await sub.cancel();
+
+        expect(count('POST /api/v1/clicks'), 1);
+        expect(count('POST /api/v1/app-opens'), 1);
+        expect(emitted, hasLength(1));
+      },
+    );
+  });
+
+  test(
+    'a link that arrives while the first launch loads its settings is delivered',
+    () async {
+      final settings = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/sdk-config') await settings.future;
+        return null;
+      };
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      final init = FlutterAdto().initialize(config);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      h.emitLink('https://demo.adto.app/summer');
+      settings.complete();
+      await init;
+      await h.settle();
+      await sub.cancel();
+
+      expect(emitted.map((c) => c.slug), ['summer']);
+      expect(h.paths, contains('POST /api/v1/clicks'));
+    },
+  );
+
+  test(
+    'a stalled initial link read releases the links held during startup',
+    () async {
+      h.initialLinkHold = Completer<void>();
+      final emitted = FlutterAdto().onLinkClick.first;
+      final init = FlutterAdto().initialize(config);
+      await h.settle();
+      h.emitLink('https://demo.adto.app/summer');
+      try {
+        await init.timeout(const Duration(seconds: 3));
+        expect((await emitted).slug, 'summer');
+      } finally {
+        h.initialLinkHold!.complete();
+        await init;
+      }
+    },
+  );
+
+  test(
+    'reading the initial link during setup does not consume its stream event',
+    () async {
+      h.initialLink = 'https://demo.adto.app/spring';
+      final settings = Completer<void>();
+      final started = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/sdk-config') {
+          started.complete();
+          await settings.future;
+        }
+        return null;
+      };
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      final init = FlutterAdto().initialize(config);
+      await started.future;
+      final initial = FlutterAdto().getInitialLink();
+      await pumpEventQueue();
+      settings.complete();
+      await init;
+      final click = await initial;
+      await h.settle();
+      await sub.cancel();
+      expect(emitted.single, same(click));
+      expect(h.paths.where((p) => p == 'POST /api/v1/clicks'), hasLength(1));
+    },
+  );
+
+  test(
+    'a platform link read just before its stream replay still emits once',
+    () async {
+      await FlutterAdto().initialize(config);
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      h.initialLink = 'https://demo.adto.app/late';
+      final initial = await FlutterAdto().getInitialLink();
+      h.emitLink(h.initialLink!);
+      await h.settle();
+      await sub.cancel();
+      expect(emitted.single, same(initial));
+      expect(h.paths.where((p) => p == 'POST /api/v1/clicks'), hasLength(1));
+    },
+  );
+
+  test('held links follow the launch link even if it resolves last', () async {
+    h.initialLink = 'https://demo.adto.app/spring';
+    h.initialLinkHold = Completer<void>();
+    final launch = Completer<void>();
+    h.answer = (request) async {
+      if (request.url.path.endsWith('/resolve/demo/spring')) {
+        await launch.future;
+      }
+      return null;
+    };
+    final emitted = <AdtoLinkClick>[];
+    final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+    final init = FlutterAdto().initialize(config);
+    await h.settle();
+    h.emitLink('https://demo.adto.app/summer');
+    await pumpEventQueue();
+    h.initialLinkHold!.complete();
+    await init;
+    await h.settle();
+    expect(h.paths, contains('GET /api/v1/resolve/demo/summer'));
+    launch.complete();
+    await h.settle();
+    await sub.cancel();
+    expect(emitted.map((e) => e.slug), ['spring', 'summer']);
+  });
+
+  test('a held link keeps the time it reached the stream', () async {
+    h.initialLinkHold = Completer<void>();
+    final emitted = FlutterAdto().onLinkClick.first;
+    final init = FlutterAdto().initialize(config);
+    await h.settle();
+    h.emitLink('https://demo.adto.app/summer');
+    await pumpEventQueue();
+    final beforeRelease = DateTime.now();
+    h.initialLinkHold!.complete();
+    await init;
+    expect((await emitted).receivedAt.isAfter(beforeRelease), isFalse);
+  });
+
+  const custom = AdtoConfig(
+    apiKey: 'adto_0123456789abcdef0123456789abcdef',
+    baseUrl: 'https://api.adto.app',
+    linkRootDomain: 'adto.app',
+    linkDomains: ['go.acme.app'],
+  );
+
+  test(
+    'a custom domain shares four seconds between account lookup and resolution',
+    () async {
+      await FlutterAdto().initialize(custom);
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/sdk-config') {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          return http.Response('{"username":"acme"}', 200);
+        }
+        if (request.url.path.startsWith('/api/v1/resolve/')) {
+          await Completer<void>().future;
+        }
+        return null;
+      };
+      final result = FlutterAdto().onLinkClick.first;
+      h.emitLink('https://go.acme.app/spring');
+      final click = await result.timeout(const Duration(milliseconds: 4600));
+      expect(click.username, 'acme');
+      expect(click.linkResolution, isNull);
+      expect(h.paths, contains('GET /api/v1/resolve/acme/spring'));
+    },
+  );
+
+  test(
+    'revoking consent during account lookup prevents link resolution',
+    () async {
+      await FlutterAdto().initialize(custom);
+      final started = Completer<void>();
+      final settings = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/sdk-config') {
+          started.complete();
+          await settings.future;
+          return http.Response('{"username":"acme"}', 200);
+        }
+        return null;
+      };
+      final result = FlutterAdto().onLinkClick.first;
+      h.emitLink('https://go.acme.app/spring');
+      await started.future;
+      await FlutterAdto().setEnabled(false);
+      settings.complete();
+      expect((await result).slug, 'spring');
+      expect(h.paths.where((p) => p.contains('/resolve/')), isEmpty);
+    },
+  );
+
+  test(
+    'a link waiting for device details sends no reports after revocation',
+    () async {
+      await FlutterAdto().initialize(config);
+      h.deviceIdHold = Completer<String?>();
+      final result = FlutterAdto().onLinkClick.first;
+      h.emitLink('https://demo.adto.app/spring');
+      await result;
+      await FlutterAdto().setEnabled(false);
+      h.deviceIdHold!.complete('device');
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
+      expect(h.paths, isNot(contains('POST /api/v1/clicks')));
+    },
+  );
+
+  test(
+    'a malformed held link cannot block initialization or the next link',
+    () async {
+      h.initialLinkHold = Completer<void>();
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      final init = FlutterAdto().initialize(config);
+      await h.settle();
+      h.emitLink('https://demo.adto.app/bad?value=%FF');
+      h.emitLink('https://demo.adto.app/good');
+      await pumpEventQueue();
+      h.initialLinkHold!.complete();
+      await init;
+      await h.settle();
+      await sub.cancel();
+      expect(emitted.map((e) => e.slug), contains('good'));
+    },
+  );
+
+  test(
+    'a device ping waiting for its identifier respects revocation',
+    () async {
+      await FlutterAdto().initialize(config);
+      await h.relaunch();
+      h.deviceIdHold = Completer<String?>();
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().setEnabled(false);
+      h.deviceIdHold!.complete('device');
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/device-ping')));
+    },
+  );
+
+  group('a link whose resolution is slow', () {
+    test(
+      'does not hold initialize(); the click still reaches onLinkClick resolved',
+      () async {
+        h.initialLink = 'https://demo.adto.app/spring';
+        final resolve = Completer<void>();
+        h.answer = (request) async {
+          if (request.url.path.startsWith('/api/v1/resolve/')) {
+            await resolve.future;
+          }
+          return null;
+        };
+        final emitted = <AdtoLinkClick>[];
+        final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+        final sw = Stopwatch()..start();
+        await FlutterAdto().initialize(config);
+        expect(sw.elapsed, lessThan(const Duration(seconds: 2)));
+        await h.settle();
+        // Reported at once; emitted with its resolution, as before.
+        expect(h.paths, contains('POST /api/v1/clicks'));
+        expect(emitted, isEmpty);
+        resolve.complete();
+        await h.settle();
+        await sub.cancel();
+        expect(emitted.single.linkResolution, isNotNull);
+      },
+    );
+
+    test('reaches onLinkClick without a resolution after 4 seconds', () async {
+      h.initialLink = 'https://demo.adto.app/spring';
+      h.answer = (request) async {
+        if (request.url.path.startsWith('/api/v1/resolve/')) {
+          await Completer<void>().future; // never answers
+        }
+        return null;
+      };
+      final emitted = <AdtoLinkClick>[];
+      final sub = FlutterAdto().onLinkClick.listen(emitted.add);
+      await FlutterAdto().initialize(config);
+      await Future<void>.delayed(const Duration(milliseconds: 3500));
+      expect(emitted, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 1000));
+      await sub.cancel();
+      expect(emitted.single.slug, 'spring');
+      expect(emitted.single.linkResolution, isNull);
+      expect(emitted.single.error, isNull);
+    }, timeout: const Timeout(Duration(seconds: 30)));
   });
 
   test(
@@ -489,7 +1163,7 @@ void main() {
     );
 
     test(
-      'a revoke drops the held link report; held events stay for the next consent',
+      'a revoke keeps the held link report and held events for the next consent',
       () async {
         h.initialLink = 'https://demo.adto.app/spring';
         await FlutterAdto().initialize(waiting);
@@ -497,8 +1171,7 @@ void main() {
         await FlutterAdto().setEnabled(false);
         await FlutterAdto().setEnabled(true);
         await h.settle();
-        expect(h.paths, isNot(contains('POST /api/v1/clicks')));
-        expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
+        expect(h.paths, contains('POST /api/v1/clicks'));
         expect(h.paths, contains('POST /api/v1/events'));
       },
     );
@@ -578,6 +1251,275 @@ void main() {
     expect(events[1]['metadata'], {
       'previous_screen': 'home',
       'params': {'id': 42, 'promo': true, 'label': 'x' * 256},
+    });
+  });
+
+  group('identify', () {
+    /// The identify events the server received, in order.
+    List<Map> identifyEvents() => [
+      for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+        for (final e in (jsonDecode(r.body)['events'] as List).cast<Map>())
+          if (e['type'] == 'identify') e,
+    ];
+
+    test(
+      'the event carries the gender as f or m, and none without one',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-2',
+          gender: AdtoGender.male,
+        );
+        await FlutterAdto().identify(customerId: 'cust-3');
+        await FlutterAdto().flush();
+        await h.settle();
+        final events = identifyEvents();
+        expect(events.map((e) => e['customer_id']), [
+          'cust-1',
+          'cust-2',
+          'cust-3',
+        ]);
+        expect(events[0]['gender'], 'f');
+        expect(events[1]['gender'], 'm');
+        expect(events[2].containsKey('gender'), isFalse);
+      },
+    );
+
+    test(
+      'a repeat identify with the same gender is skipped; a changed one is sent',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.male,
+        );
+        await FlutterAdto().identify(customerId: 'cust-1');
+        await FlutterAdto().identify(customerId: 'cust-1');
+        await FlutterAdto().flush();
+        await h.settle();
+        final events = identifyEvents();
+        expect(events, hasLength(3));
+        expect(events[0]['gender'], 'f');
+        expect(events[1]['gender'], 'm');
+        expect(events[2].containsKey('gender'), isFalse);
+      },
+    );
+
+    test(
+      'the last identify keeps its gender over a relaunch; logout forgets it',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), hasLength(1));
+
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        // The same customer and fields as before the restart: skipped.
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), isEmpty);
+
+        // Logout forgets the last identify, so the same call goes again.
+        await FlutterAdto().logout();
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents().single['gender'], 'f');
+      },
+    );
+
+    test(
+      'while collection is off, a repeat identify with the same gender waits once',
+      () async {
+        const waiting = AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          enabled: false,
+        );
+        await FlutterAdto().initialize(waiting);
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.female,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          gender: AdtoGender.male,
+        );
+        expect(EventQueueService().pendingCount, 2);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(identifyEvents().map((e) => e['gender']), ['f', 'm']);
+      },
+    );
+
+    test(
+      'an identify an earlier version stored is still the last one',
+      () async {
+        // What the state file holds after identify(cust-1, name: 'Ada') on a
+        // version without the gender: its key is the same four fields.
+        File('${h.dir.path}/.adto_sdk_state.json').writeAsStringSync(
+          jsonEncode({
+            'customer_id': 'cust-1',
+            'last_identify': jsonEncode(['cust-1', 'Ada', null, null]),
+          }),
+        );
+        await SdkStateStore().resetForTest(
+          directoryProvider: () async => h.dir,
+          simulateRestart: true,
+        );
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(customerId: 'cust-1', name: 'Ada');
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), isEmpty);
+      },
+    );
+  });
+
+  test(
+    'a batch waiting for the install is not sent once collection is turned off',
+    () async {
+      final install = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/app-installs') await install.future;
+        return null;
+      };
+      final init = FlutterAdto().initialize(config);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(h.paths, contains('POST /api/v1/app-installs'));
+      await FlutterAdto().trackEvent('before_opt_out');
+      final flushing = FlutterAdto().flush();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await FlutterAdto().setEnabled(false);
+      install.complete();
+      await init;
+      await flushing;
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/events')));
+    },
+  );
+
+  test(
+    'overlapping consent changes leave the queue in the last requested state',
+    () async {
+      await FlutterAdto().initialize(config);
+      await Future.wait([
+        FlutterAdto().setEnabled(false),
+        FlutterAdto().setEnabled(true),
+      ]);
+      await FlutterAdto().trackEvent('after_consent');
+      await FlutterAdto().flush();
+      expect(await FlutterAdto().isEnabled(), isTrue);
+      expect(h.paths, contains('POST /api/v1/events'));
+    },
+  );
+
+  test(
+    'renewed consent flushes events even while an old batch waits for install',
+    () async {
+      final install = Completer<void>();
+      final started = Completer<void>();
+      h.answer = (request) async {
+        if (request.url.path == '/api/v1/app-installs') {
+          started.complete();
+          await install.future;
+        }
+        return null;
+      };
+      final init = FlutterAdto().initialize(config);
+      await started.future;
+      await FlutterAdto().trackEvent('before');
+      final flushing = FlutterAdto().flush();
+      await pumpEventQueue();
+      await FlutterAdto().setEnabled(false);
+      await FlutterAdto().trackEvent('held');
+      await FlutterAdto().setEnabled(true);
+      install.complete();
+      await init;
+      await flushing;
+      await h.settle();
+      final batch = h.requests.singleWhere(
+        (r) => r.url.path == '/api/v1/events',
+      );
+      expect(
+        (jsonDecode(batch.body)['events'] as List).map((e) => e['event_name']),
+        ['before', 'held'],
+      );
+    },
+  );
+
+  test('a stuck device id read cannot block event delivery', () async {
+    await FlutterAdto().initialize(config);
+    await FlutterAdto().trackEvent('waiting');
+    h.deviceIdHold = Completer<String?>();
+    try {
+      await FlutterAdto().flush().timeout(const Duration(seconds: 3));
+      expect(h.paths, contains('POST /api/v1/events'));
+    } finally {
+      h.deviceIdHold!.complete(null);
+    }
+  });
+
+  group('values JSON cannot carry', () {
+    test(
+      'a revenue that is NaN or infinite tracks nothing and throws nothing',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().trackConversion(revenue: double.nan);
+        await FlutterAdto().trackConversion(revenue: double.infinity);
+        expect(EventQueueService().pendingCount, 0);
+      },
+    );
+
+    test('a DateTime in the data is sent as its UTC time', () async {
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().trackEvent(
+        'booked',
+        data: {'at': DateTime.utc(2026, 12, 15, 9), 'bad': double.nan},
+      );
+      await FlutterAdto().trackConversion(
+        revenue: 9.99,
+        metadata: {'at': DateTime.utc(2026, 12, 15, 9)},
+      );
+      await FlutterAdto().flush();
+      final sent = [
+        for (final r in h.requests.where((r) => r.url.path == '/api/v1/events'))
+          for (final e in (jsonDecode(r.body)['events'] as List)) e as Map,
+      ];
+      expect(sent.map((e) => e['metadata']), [
+        {'at': '2026-12-15T09:00:00.000Z'},
+        {'at': '2026-12-15T09:00:00.000Z'},
+      ]);
     });
   });
 
@@ -693,7 +1635,7 @@ void main() {
         expect(DateTime.parse(e['open_at'] as String).isUtc, isTrue);
       }
       expect(events[0]['session_id'], events[1]['session_id']);
-      expect(await SdkStateStore().lastOpen?.slug, 'spring');
+      expect(SdkStateStore().lastOpen?.slug, 'spring');
     },
   );
 
@@ -771,6 +1713,105 @@ void main() {
       expect(events.single['open_slug'], 'spring');
     },
   );
+
+  group('the URL without the app per platform', () {
+    Future<Map<String, dynamic>> sent(String method) async {
+      await h.settle();
+      final r = h.requests.lastWhere(
+        (r) => r.method == method && r.url.path.startsWith('/api/v1/links'),
+      );
+      return jsonDecode(r.body) as Map<String, dynamic>;
+    }
+
+    setUp(() {
+      // The server's answer, with a URL set on each platform.
+      final link =
+          jsonDecode(File('test/fixtures/wire/link.json').readAsStringSync())
+              as Map<String, dynamic>;
+      link['ios_redirect_url'] = 'https://example.com/ios';
+      link['android_redirect_url'] = 'https://example.com/android';
+      h.answer = (r) async {
+        if (!r.url.path.startsWith('/api/v1/links')) return null;
+        return http.Response(
+          jsonEncode(link),
+          r.method == 'POST' ? 201 : 200,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+    });
+
+    test('createLink and updateLink send each one the app sets', () async {
+      await FlutterAdto().initialize(config);
+      final created = await FlutterAdto().createLink(
+        slug: 'spring',
+        iosRedirectUrl: 'https://example.com/ios',
+        androidRedirectUrl: 'https://example.com/android',
+      );
+      expect(created.iosRedirectUrl, 'https://example.com/ios');
+      expect(created.androidRedirectUrl, 'https://example.com/android');
+      expect(await sent('POST'), {
+        'slug': 'spring',
+        'ios_redirect_url': 'https://example.com/ios',
+        'android_redirect_url': 'https://example.com/android',
+      });
+      await FlutterAdto().updateLink('spring', androidRedirectUrl: '');
+      expect(await sent('PUT'), {'android_redirect_url': ''});
+    });
+
+    test('neither is sent when the app sets none', () async {
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().createLink(slug: 'spring', target: 'https://x.io');
+      final create = await sent('POST');
+      await FlutterAdto().updateLink('spring', campaign: 'c2');
+      final update = await sent('PUT');
+      for (final body in [create, update]) {
+        expect(body.containsKey('ios_redirect_url'), isFalse);
+        expect(body.containsKey('android_redirect_url'), isFalse);
+        expect(body.containsKey('redirect_url'), isFalse);
+      }
+    });
+
+    test('the deprecated redirectUrl still sends redirect_url', () async {
+      await FlutterAdto().initialize(config);
+      await FlutterAdto().createLink(
+        slug: 'spring',
+        redirectUrl: 'https://example.com/m',
+      );
+      expect(await sent('POST'), {
+        'slug': 'spring',
+        'redirect_url': 'https://example.com/m',
+      });
+      await FlutterAdto().updateLink(
+        'spring',
+        redirectUrl: 'https://example.com/m',
+        iosRedirectUrl: 'https://example.com/ios',
+      );
+      expect(await sent('PUT'), {
+        'ios_redirect_url': 'https://example.com/ios',
+        'redirect_url': 'https://example.com/m',
+      });
+    });
+
+    test(
+      'redirectUrl beside a platform URL, or empty, goes out as sent',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().createLink(
+          slug: 'spring',
+          redirectUrl: 'https://example.com/m',
+          androidRedirectUrl: 'https://example.com/android',
+        );
+        expect(await sent('POST'), {
+          'slug': 'spring',
+          'android_redirect_url': 'https://example.com/android',
+          'redirect_url': 'https://example.com/m',
+        });
+        // The server clears each platform the call leaves out.
+        await FlutterAdto().updateLink('spring', redirectUrl: '');
+        expect(await sent('PUT'), {'redirect_url': ''});
+      },
+    );
+  });
 
   test('createReferralLink accepts the existing link (200)', () async {
     h.responses['/api/v1/referral-links'] =

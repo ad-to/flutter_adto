@@ -18,7 +18,7 @@ import 'package:flutter/services.dart';
 ///  - getMetaReferrer(fbAppId) → { referrer, ts?, isCt? } | null (Android)
 ///
 /// Contract v2 (attribution reliability plan, "Method channel additions"):
-///  - getInstallReferrers({timeoutMs, stores}) → { "<store>": {...} }
+///  - getInstallReferrers({timeoutMs, stores}) → `{ "<store>": {...} }`
 ///      Android. One entry per attempted store (google_play, huawei, samsung,
 ///      xiaomi, vivo): status, referrer?, clickTs?, installBeginTs?,
 ///      clickServerTs?, installBeginServerTs?, installVersion?, instant?,

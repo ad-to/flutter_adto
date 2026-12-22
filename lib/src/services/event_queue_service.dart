@@ -67,9 +67,22 @@ class EventQueueService {
   Future<void>? _loading;
   Timer? _timer;
   EventBatchSender? _sender;
-  bool _sending = false;
+  Future<void>? _flushing;
+  bool _flushAfterRestart = false;
   int _droppedEvents = 0;
   int _droppedBatches = 0;
+
+  /// Moves on every [clear], so a load or a send that started before it
+  /// cannot bring the cleared events back or remove newer ones.
+  int _epoch = 0;
+
+  /// Writes of the queue file, one at a time and in order.
+  Future<void> _writes = Future.value();
+
+  /// Called after the first line of each write of the queue file: a test
+  /// throws from it to stand for the process dying mid-write.
+  @visibleForTesting
+  void Function()? debugAfterFirstLine;
 
   /// For tests and dispose: inject the directory + sender and reset state.
   @visibleForTesting
@@ -84,29 +97,40 @@ class EventQueueService {
     _file = null;
     _loading = null;
     _sender = sender;
-    _sending = false;
+    _flushing = null;
+    _flushAfterRestart = false;
     _droppedEvents = 0;
     _droppedBatches = 0;
+    _epoch++;
+    _writes = Future.value();
+    debugAfterFirstLine = null;
     if (directoryProvider != null) {
       final dir = await directoryProvider();
       _file = File('${dir.path}/$_queueFileName');
       // keepFile: a simulated restart, whose first use reads the file.
       if (keepFile) return;
       _loading = Future.value(); // the test dir starts empty by definition
-      if (await _file!.exists()) {
-        await _file!.delete();
+      for (final f in [_file!, _tempFile(_file!)]) {
+        if (await f.exists()) await f.delete();
       }
     }
   }
 
   /// Begin periodic flushing. Safe to call repeatedly.
   void start({required EventBatchSender sender}) {
+    // Enabling collection requests a fresh flush even when the previous
+    // sender is still waiting for an install or an HTTP response.
+    if (_sender == null && _flushing != null) _flushAfterRestart = true;
     _sender = sender;
     _timer ??= Timer.periodic(_flushInterval, (_) => flush());
   }
 
   /// Number of events currently queued (visible for tests/diagnostics).
   int get pendingCount => _queue.length;
+
+  /// Whether an event matching [test] is waiting in the queue.
+  bool hasQueued(bool Function(Map<String, Object?> event) test) =>
+      _queue.any(test);
 
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting
@@ -117,12 +141,24 @@ class EventQueueService {
   int get droppedBatchCount => _droppedBatches;
 
   /// Stop sending, keeping queued events (and new ones) on disk for the
-  /// next [start]. Also what `setEnabled(false)` does; a flush called
-  /// while stopped sends nothing.
+  /// next [start]; a flush called while stopped sends nothing.
   void stop() {
     _timer?.cancel();
     _timer = null;
     _sender = null;
+    _flushAfterRestart = false;
+  }
+
+  /// Discard every queued event, in memory and on disk, including those
+  /// an earlier launch left and a batch being sent (it stays sent or
+  /// unsent, but is not removed again).
+  Future<void> clear() async {
+    _epoch++;
+    _queue.clear();
+    // What an earlier launch left is discarded unread.
+    _loading = Future.value();
+    _file ??= File('${(await SdkStorage().directory()).path}/$_queueFileName');
+    await _persist();
   }
 
   /// Load persisted events once per process. Concurrent callers share one
@@ -130,6 +166,7 @@ class EventQueueService {
   Future<void> _ensureFile() => _loading ??= _load();
 
   Future<void> _load() async {
+    final epoch = _epoch;
     _file ??= File('${(await SdkStorage().directory()).path}/$_queueFileName');
     // Corrupt lines are dropped — a half-written tail line must never wedge
     // the queue.
@@ -143,23 +180,34 @@ class EventQueueService {
           if (decoded is Map<String, Object?>) persisted.add(decoded);
         } catch (_) {}
       }
+      // Cleared while the file was read.
+      if (epoch != _epoch) return;
       _queue.insertAll(0, persisted);
     }
   }
 
-  /// Queue one event. Oversized events are dropped (counted), never block
-  /// the caller. Triggers a flush once the threshold is reached.
+  /// Queue one event. Oversized events, and events that are not JSON, are
+  /// dropped (counted) and never throw to or block the caller. Triggers a
+  /// flush once the threshold is reached.
   Future<void> enqueue(Map<String, Object?> input) async {
     final event = {
       ...input,
       'client_event_id': input['client_event_id'] ?? uuidV4(),
     };
-    final encoded = jsonEncode(event);
+    final String encoded;
+    try {
+      encoded = jsonEncode(event);
+    } catch (_) {
+      _droppedEvents++;
+      return;
+    }
     if (utf8.encode(encoded).length > _maxEventBytes) {
       _droppedEvents++;
       return;
     }
+    final epoch = _epoch;
     await _ensureFile();
+    if (epoch != _epoch) return;
     _queue.add(event);
     while (_queue.length > _maxQueueSize) {
       _queue.removeAt(0); // oldest events go first under pressure
@@ -174,33 +222,45 @@ class EventQueueService {
   /// Try to deliver up to [_maxBatchSize] events. A transient failure keeps
   /// the batch queued, a permanent rejection discards it; concurrent calls
   /// coalesce.
-  Future<void> flush() async {
-    final sender = _sender;
-    if (sender == null || _sending) return;
-    _sending = true;
+  Future<void> flush() {
+    if (_sender == null) return Future.value();
+    return _flushing ??= _flush().whenComplete(() {
+      _flushing = null;
+      if (_flushAfterRestart) {
+        _flushAfterRestart = false;
+        return flush();
+      }
+    });
+  }
+
+  Future<void> _flush() async {
+    final epoch = _epoch;
     try {
       // The file first: events an earlier launch queued are in it, not yet
       // in memory, until something loads it.
       await _ensureFile();
       await _dropExpired();
+      final sender = _sender;
+      if (sender == null || _flushAfterRestart || epoch != _epoch) return;
       final batch = _queue.take(_maxBatchSize).toList();
       if (batch.isEmpty) return;
       final outcome = await sender(batch);
+      // Cleared while it was sent: the batch is no longer at the head.
+      if (epoch != _epoch) return;
       switch (outcome) {
         case EventSendOutcome.sent:
-          _queue.removeRange(0, batch.length);
-          await _persist();
         case EventSendOutcome.drop:
-          _droppedBatches++;
-          _queue.removeRange(0, batch.length);
+          if (outcome == EventSendOutcome.drop) _droppedBatches++;
+          // Enqueues at capacity may have evicted some or all of the batch
+          // during the send. Remove only the original entries still here.
+          final completed = Set<Map<String, Object?>>.identity()..addAll(batch);
+          _queue.removeWhere(completed.contains);
           await _persist();
         case EventSendOutcome.retry:
           break;
       }
     } catch (_) {
       // Sender errors mean "retry later" — the batch stays queued.
-    } finally {
-      _sending = false;
     }
   }
 
@@ -220,18 +280,43 @@ class EventQueueService {
     }
   }
 
-  Future<void> _persist() async {
+  static File _tempFile(File file) => File('${file.path}.tmp');
+
+  /// Write the queue to a temporary file, then rename it over the queue
+  /// file: the rename is atomic, so a process killed mid-write leaves the
+  /// previous queue whole instead of a truncated file. Writes run one at
+  /// a time and each writes the queue as it is when it runs, so the last
+  /// one leaves the latest queue.
+  Future<void> _persist() {
     final file = _file;
-    if (file == null) return;
+    if (file == null) return Future.value();
+    final write = _writes.then((_) => _write(file));
+    _writes = write;
+    return write;
+  }
+
+  Future<void> _write(File file) async {
+    final temp = _tempFile(file);
+    RandomAccessFile? out;
     try {
-      final sink = file.openWrite();
-      for (final event in _queue) {
-        sink.writeln(jsonEncode(event));
+      final lines = [for (final event in _queue) jsonEncode(event)];
+      out = await temp.open(mode: FileMode.write);
+      if (lines.isNotEmpty) {
+        await out.writeString('${lines.first}\n');
+        debugAfterFirstLine?.call();
+        if (lines.length > 1) {
+          await out.writeString('${lines.skip(1).join('\n')}\n');
+        }
       }
-      await sink.flush();
-      await sink.close();
+      await out.flush(); // on disk before it replaces the queue file
+      await out.close();
+      out = null;
+      await temp.rename(file.path);
     } catch (_) {
       // Persistence is best-effort; the in-memory queue still flushes.
+      try {
+        await out?.close();
+      } catch (_) {}
     }
   }
 }

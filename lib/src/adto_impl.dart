@@ -15,6 +15,7 @@ import 'services/device_hardware_service.dart';
 import 'services/device_identity_service.dart';
 import 'services/device_service.dart';
 import 'services/device_settings_service.dart';
+import 'services/event_metadata.dart';
 import 'services/event_queue_service.dart';
 import 'services/identifier_channel.dart';
 import 'services/install_classifier.dart';
@@ -59,8 +60,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// `FlutterAdto()` returns the new instance from then on.
   @visibleForTesting
   static FlutterAdtoImpl resetForTest({http.Client? httpClient}) {
-    // The replaced SDK must not retry an install into the next test.
+    // The replaced SDK must not retry an install into the next test, nor
+    // keep listening for links.
     _instance._stopInstallRetries();
+    unawaited(_instance._linkSubscription?.cancel());
     _instance._stopWatchingResume();
     installRetryWaits = _defaultInstallRetryWaits;
     installRetrySpacing = _defaultInstallRetrySpacing;
@@ -96,14 +99,55 @@ final class FlutterAdtoImpl implements FlutterAdto {
   static bool? debugIsIOS;
   static bool get _isIOS => debugIsIOS ?? Platform.isIOS;
 
+  /// Tests run on the host: true stands in for Android in the check for a
+  /// launch from the recents screen.
+  @visibleForTesting
+  static bool? debugIsAndroid;
+
   /// App links instance for handling deep links
   final _appLinks = AppLinks();
 
   /// Configuration
   AdtoConfig? _config;
 
-  /// Stream controller for link clicks
-  final _linkClickController = StreamController<AdtoLinkClick>.broadcast();
+  late final _linkClickController = StreamController<AdtoLinkClick>.broadcast(
+    // Delivered in a microtask, so a listener that cancels at once does not
+    // take the click with it.
+    onListen: () => scheduleMicrotask(_deliverHeldClick),
+  );
+
+  /// Every incoming link is numbered as it arrives, before anything waits:
+  /// the most recent link is the highest number, however long each one
+  /// takes to resolve.
+  int _linkArrivals = 0;
+
+  /// The number of the launch link, taken before the SDK listens for links.
+  int _launchArrival = 0;
+
+  /// The highest number delivered to a listener, held, or handed to the
+  /// app. Nothing older is held after it.
+  int _newestArrival = 0;
+
+  /// The latest click nobody was listening for: the click, its arrival
+  /// number and when it was held.
+  (AdtoLinkClick, int, DateTime)? _heldClick;
+  static const _holdDuration = Duration(seconds: 60);
+
+  @visibleForTesting
+  AdtoLinkClick? get debugHeldClick => _heldClick?.$1;
+
+  // getInitialLink can return before ordered delivery reaches this click.
+  // Mark the object without retaining it or suppressing a later tap on the URL.
+  final _readByApp = Expando<bool>();
+
+  /// Set as soon as dispose() starts: a link still resolving is then neither
+  /// held nor delivered.
+  bool _disposed = false;
+
+  // Use the device clock like the deduper. A server clock correction
+  // during initialization must not change how long a click is held.
+  @visibleForTesting
+  DateTime Function() linkNow = DateTime.now;
 
   /// BehaviorSubject for app install events - automatically handles late subscribers
   final _appInstallSubject = BehaviorSubject<AdtoAppInstallResponse>();
@@ -169,6 +213,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   bool _initialized = false;
   StreamSubscription<Uri>? _linkSubscription;
+
+  /// Links the stream delivered before the cold-start link was handled,
+  /// handled in order right after it; null once links are handled as
+  /// they arrive.
+  List<(Uri, DateTime, int)>? _earlyLinks;
+  Completer<void>? _linksReady;
+  Future<void> _linkDelivery = Future.value();
   StreamSubscription<String>? _pasteControlSubscription;
 
   /// In-flight or completed initialize() call. Assigned before the first
@@ -228,7 +279,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// intent's referrer package.
   bool _launchedFromHistory = false;
 
-  /// Product User-Agent for SDK API calls: "AdtoSDK/<version> (android)".
+  /// Product User-Agent for SDK API calls: "`AdtoSDK/<version> (android)`".
   /// A bare platform name was sent before; the product token makes SDK
   /// traffic identifiable server-side without fingerprinting headers.
   String get _sdkUserAgent =>
@@ -254,6 +305,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// registering the install. That launch is usually the first, on a cold
   /// connection: one request with DNS, connect and TLS measured about 2 s.
   static const Duration _settingsWait = Duration(milliseconds: 2500);
+
+  /// How long an incoming link waits for its resolution before it reaches
+  /// `onLinkClick` without one. The person who tapped it is looking at the
+  /// app's launch screen meanwhile. One small public GET on a cold
+  /// connection measured about 2 s (see [_settingsWait]); 4 s leaves room
+  /// for a slow network that answers, while a connection that never
+  /// answers (a captive portal, a dead proxy) costs 4 s, not the 30 s of
+  /// [_httpTimeout]. The app can still call `resolveLink` itself.
+  static const Duration _linkResolveTimeout = Duration(seconds: 4);
 
   /// Install POST: two in-process attempts, 15 s each (Branch 5.5 s × 3,
   /// Adjust 60 s with a persisted queue); a Retry-After longer than this
@@ -331,6 +391,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   Future<void> _doInitialize(AdtoConfig config) async {
     _config = config;
+    // Listen before the first await: a link that arrives while the
+    // settings load must not be lost (a broadcast stream drops events
+    // nobody listens to). It waits until the cold-start link is handled.
+    _listenForLinks();
 
     try {
       // Persisted customer id / opt-out / install id must be in memory
@@ -376,6 +440,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // Allow the caller to retry a failed initialize()
       _initialized = false;
       _initFuture = null;
+      unawaited(_linkSubscription?.cancel());
+      _linkSubscription = null;
+      _earlyLinks = null;
+      _linksReady?.complete();
+      _linksReady = null;
       throw AdtoError.configError('Failed to initialize: $e');
     }
   }
@@ -384,11 +453,60 @@ final class FlutterAdtoImpl implements FlutterAdto {
   // Deep links
   // ============================================================
 
-  /// Set up app links for handling deep links
-  Future<void> _setupAppLinks() async {
-    // Listen to incoming links when app is already running
+  /// A link reached the app: nothing that arrived before it is held on.
+  void _passArrival(int arrival) {
+    if (arrival <= _newestArrival) return;
+    _newestArrival = arrival;
+    final held = _heldClick;
+    if (held != null && held.$2 < arrival) _heldClick = null;
+  }
+
+  /// Give [click] to the listeners. With none, keep it for the first one,
+  /// unless [hold] is false, it is an error, a newer link came first or the
+  /// app already read it.
+  void _emitLinkClick(AdtoLinkClick click, {int? arrival, bool hold = true}) {
+    if (_disposed || _linkClickController.isClosed) return;
+    final number = click.error == null ? arrival : null;
+    if (_linkClickController.hasListener) {
+      if (number != null) _passArrival(number);
+      _linkClickController.add(click);
+      return;
+    }
+    if (!hold || number == null || number < _newestArrival) return;
+    _passArrival(number);
+    _heldClick = _readByApp[click] == true ? null : (click, number, linkNow());
+  }
+
+  void _deliverHeldClick() {
+    final held = _heldClick;
+    // Without a listener it stays held for the next first one.
+    if (held == null || !_linkClickController.hasListener) return;
+    _heldClick = null;
+    final (click, _, heldAt) = held;
+    if (linkNow().difference(heldAt) < _holdDuration) {
+      _linkClickController.add(click);
+    }
+  }
+
+  /// Subscribe to the links that open the running app. Until
+  /// [_setupAppLinks] has handled the cold-start link they are kept in
+  /// [_earlyLinks]; app_links also replays the launch link here, which the
+  /// deduper folds into the cold-start one.
+  void _listenForLinks() {
+    unawaited(_linkSubscription?.cancel());
+    _launchArrival = ++_linkArrivals;
+    _earlyLinks = [];
+    _linksReady = Completer<void>();
     _linkSubscription = _appLinks.uriLinkStream.listen(
-      (uri) => _handleIncomingLink(uri, initial: false),
+      (uri) {
+        final arrival = ++_linkArrivals;
+        final early = _earlyLinks;
+        if (early != null) {
+          early.add((uri, DateTime.now(), arrival));
+          return;
+        }
+        _deliverLink(uri, initial: false, arrival: arrival);
+      },
       onError: (error) {
         final linkClick = AdtoLinkClick(
           originalUrl: 'unknown',
@@ -397,32 +515,104 @@ final class FlutterAdtoImpl implements FlutterAdto {
           error: AdtoError.linkError('Failed to process link: $error'),
           receivedAt: DateTime.now(),
         );
-        _linkClickController.add(linkClick);
+        _emitLinkClick(linkClick);
       },
     );
+  }
 
-    // Handle initial link if app was opened via a link
+  /// Start resolution immediately. Only emission waits for earlier links,
+  /// so a slow launch link cannot route the app back after a later tap.
+  /// Returns the click under way and its arrival number: a repeat keeps the
+  /// first one's.
+  (Future<AdtoLinkClick>, int)? _deliverLink(
+    Uri uri, {
+    required bool initial,
+    required int arrival,
+    DateTime? receivedAt,
+  }) {
+    if (!_initialized) return null;
     try {
-      if (Platform.isAndroid) {
+      if (isSensitiveUrl(uri)) return null;
+    } on FormatException {
+      // Invalid UTF-8 in the query cannot be checked for auth tokens.
+      return null;
+    }
+    final (processing, number, duplicate) = _processOnce(
+      uri,
+      initial: initial,
+      arrival: arrival,
+      receivedAt: receivedAt,
+    );
+    if (duplicate) return (processing, number);
+    final previous = _linkDelivery;
+    _linkDelivery = processing.then(
+      (click) async {
+        await previous;
+        _emitLinkClick(click, arrival: number);
+      },
+      onError: (Object error) async {
+        await previous;
+        _log('Link not delivered: $error');
+        _emitLinkClick(
+          AdtoLinkClick(
+            originalUrl: uri.toString(),
+            slug: 'unknown',
+            username: 'unknown',
+            error: AdtoError.linkError('Failed to process link: $error'),
+            receivedAt: receivedAt ?? DateTime.now(),
+          ),
+        );
+      },
+    );
+    return (processing, number);
+  }
+
+  /// Handle the cold-start link, then the links that arrived meanwhile.
+  /// Returns once each has started (its click and open are under way); it
+  /// does not wait for any link to be resolved, so initialize() doesn't
+  /// either.
+  Future<void> _setupAppLinks() async {
+    try {
+      if (debugIsAndroid ?? Platform.isAndroid) {
         // Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY guard: a task
         // re-launched from recents replays the original intent (and its
         // link) — not a new open, so neither logged nor emitted.
         final launch = await _guard(() => _identifierChannel.getLaunchInfo());
         _launchedFromHistory = launch?.fromHistory ?? false;
       }
-      final initialUri = await _appLinks.getInitialLink();
-      if (initialUri != null) {
-        if (_launchedFromHistory) {
-          // Consume it so a later getInitialLink() call cannot replay it.
-          _linkDeduper.shouldProcess(initialUri.toString(), initial: true);
-          _log('Initial link ignored: launched from history');
-          return;
-        }
-        await _handleIncomingLink(initialUri, initial: true);
-      }
+      // A stalled platform call must not hold every stream link forever.
+      // Still handle a late response if the stream did not replay it.
+      await _appLinks
+          .getInitialLink()
+          .then(_onInitialLink)
+          .timeout(_auxTimeout);
     } catch (e) {
       _log('No initial link found: $e');
+    } finally {
+      final early = _earlyLinks ?? const [];
+      _earlyLinks = null;
+      for (final (uri, at, arrival) in early) {
+        _deliverLink(uri, initial: false, arrival: arrival, receivedAt: at);
+      }
+      _linksReady?.complete();
+      _linksReady = null;
     }
+  }
+
+  void _onInitialLink(Uri? uri) {
+    if (uri == null || !_initialized) return;
+    if (_launchedFromHistory) {
+      _linkDeduper.shouldProcess(uri.toString(), initial: true);
+      _log('Initial link ignored: launched from history');
+      return;
+    }
+    final replay = _earlyLinks?.where((entry) => entry.$1 == uri).firstOrNull;
+    _deliverLink(
+      uri,
+      initial: true,
+      arrival: _launchArrival,
+      receivedAt: replay?.$2,
+    );
   }
 
   @override
@@ -435,76 +625,57 @@ final class FlutterAdtoImpl implements FlutterAdto {
       return null;
     }
     if (_parseAdtoUrl(uri) == null) return null;
-    final (processing, duplicate) = _processOnce(
+    final arrival = ++_linkArrivals;
+    final (processing, _, duplicate) = _processOnce(
       uri,
       initial: false,
+      arrival: arrival,
       inApp: true,
     );
     final click = await processing;
-    if (!duplicate) _linkClickController.add(click);
+    // The caller has the click now, so it is never held, and an older held
+    // click must not route the app back from it.
+    if (click.error == null) _passArrival(arrival);
+    if (!duplicate && _linkClickController.hasListener) {
+      // Emit after any earlier link still resolving, as _deliverLink does,
+      // so a slow launch link cannot route the app back after this tap.
+      final previous = _linkDelivery;
+      _linkDelivery = previous.then((_) {
+        _emitLinkClick(click, arrival: arrival, hold: false);
+      });
+    }
     return click;
-  }
-
-  /// Handle incoming link
-  Future<void> _handleIncomingLink(Uri uri, {required bool initial}) async {
-    if (!_initialized || _config == null) {
-      _linkClickController.add(
-        AdtoLinkClick(
-          originalUrl: uri.toString(),
-          slug: 'unknown',
-          username: 'unknown',
-          error: AdtoError.configError('Plugin not initialized'),
-          receivedAt: DateTime.now(),
-        ),
-      );
-      return;
-    }
-
-    // OAuth / social-login callbacks are never clicks (Branch's URL filter,
-    // Adjust's FB/VK callback regexes): not logged, not emitted.
-    if (isSensitiveUrl(uri)) {
-      _log('Ignoring sensitive URL (auth callback): ${uri.scheme}');
-      return;
-    }
-
-    try {
-      final (linkClick, duplicate) = _processOnce(uri, initial: initial);
-      final click = await linkClick;
-      if (!duplicate) _linkClickController.add(click);
-    } catch (e) {
-      _linkClickController.add(
-        AdtoLinkClick(
-          originalUrl: uri.toString(),
-          slug: 'unknown',
-          username: 'unknown',
-          error: AdtoError.linkError('Failed to process link: $e'),
-          receivedAt: DateTime.now(),
-        ),
-      );
-    }
   }
 
   /// Results of the links processed in this process, so a repeat delivery
   /// (the cold-start URL on both entry points, a host app calling
   /// [getInitialLink] later) resolves to the same click object.
-  final Map<String, Future<AdtoLinkClick>> _linkResults = {};
+  final Map<String, (Future<AdtoLinkClick>, int)> _linkResults = {};
   static const int _maxLinkResults = 50;
 
-  /// The processing of [uri], and whether it was already underway. Cold
+  /// The processing of [uri], its arrival number, and whether it was
+  /// already underway. Cold
   /// starts deliver the same link on both getInitialLink and uriLinkStream
   /// (and again whenever the host app calls [getInitialLink]): the deduper
   /// consumes the cold-start URL once per process and folds echoes inside
   /// a short window (LinkDeduper), so the click and the open are
   /// logged once and [onLinkClick] emits once.
-  (Future<AdtoLinkClick>, bool) _processOnce(
+  (Future<AdtoLinkClick>, int, bool) _processOnce(
     Uri uri, {
     required bool initial,
+    required int arrival,
+    DateTime? receivedAt,
     bool inApp = false,
   }) {
     final key = uri.toString();
-    if (!_linkDeduper.shouldProcess(key, initial: initial)) {
+    if (!_linkDeduper.shouldProcess(
+      key,
+      initial: initial,
+      inApp: inApp,
+      now: linkNow(),
+    )) {
       final seen = _linkResults[key];
-      if (seen != null) return (seen, true);
+      if (seen != null) return (seen.$1, seen.$2, true);
       // Consumed earlier but evicted from the result cache — still a repeat.
       final parsed = _parseAdtoUrl(uri);
       return (
@@ -517,21 +688,29 @@ final class FlutterAdtoImpl implements FlutterAdto {
             inApp: inApp,
           ),
         ),
+        arrival,
         true,
       );
     }
-    final processing = _processAdtoLink(uri, inApp: inApp);
-    _linkResults[key] = processing;
+    final processing = _processAdtoLink(
+      uri,
+      inApp: inApp,
+      receivedAt: receivedAt ?? DateTime.now(),
+    );
+    _linkResults[key] = (processing, arrival);
     while (_linkResults.length > _maxLinkResults) {
       _linkResults.remove(_linkResults.keys.first);
     }
-    return (processing, false);
+    return (processing, arrival, false);
   }
 
   /// Process an AdTo link using pure Dart URL parsing
-  Future<AdtoLinkClick> _processAdtoLink(Uri uri, {bool inApp = false}) async {
+  Future<AdtoLinkClick> _processAdtoLink(
+    Uri uri, {
+    required bool inApp,
+    required DateTime receivedAt,
+  }) async {
     final originalUrl = uri.toString();
-    final receivedAt = DateTime.now();
 
     // Parse username and slug using pure Dart
     final parseResult = _parseAdtoUrl(uri);
@@ -576,7 +755,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // A custom-domain link before the server named the account. The
     // click and the open still count (the server scopes them by key and
     // slug); only resolving needs the username.
-    if (username.isEmpty) username = await _accountUsername() ?? '';
+    final generation = _consentGeneration;
+    final watch = Stopwatch()..start();
+    if (username.isEmpty) {
+      username = await _guard(_accountUsername) ?? '';
+      if (!_canSend(generation)) {
+        return AdtoLinkClick(
+          originalUrl: originalUrl,
+          slug: slug,
+          username: username,
+          inApp: inApp,
+          receivedAt: receivedAt,
+        );
+      }
+    }
 
     _log('Processing AdTo link: username=$username, slug=$slug');
 
@@ -594,7 +786,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
           'the account of a custom-domain link is not known yet',
         );
       }
-      linkResolution = await resolveLink(username, slug);
+      linkResolution = await _resolveLink(
+        username,
+        slug,
+        timeout: _linkResolveTimeout - watch.elapsed,
+      );
       _log(
         'Link resolved: ${linkResolution.type} link targeting ${linkResolution.target}',
       );
@@ -645,6 +841,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   int _consentGeneration = 0;
   static const int _maxParkedLinks = 10;
 
+  bool _canSend(int generation) =>
+      _sdkState.enabled && generation == _consentGeneration;
+
   void _parkLink(_ParkedLink link) {
     _parkedLinks.add(link);
     while (_parkedLinks.length > _maxParkedLinks) {
@@ -653,12 +852,18 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   Future<void> _replayParkedLinks() async {
+    // Held links are reported under the consent that releases them: one
+    // held across a setEnabled(false) is sent when the user agrees again.
+    final generation = _consentGeneration;
     final parked = List.of(_parkedLinks);
     _parkedLinks.clear();
     for (final p in parked) {
-      if (p.generation != _consentGeneration) continue;
       final username =
           p.username.isEmpty ? await _accountUsername() ?? '' : p.username;
+      if (!_canSend(generation)) {
+        _parkedLinks.add(p); // consent went away meanwhile: keep holding it
+        continue;
+      }
       _reportLink(
         username,
         p.slug,
@@ -763,6 +968,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -779,6 +986,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (iosDeepLinkPath != null) 'ios_deep_link_path': iosDeepLinkPath,
     if (androidDeepLinkPath != null)
       'android_deep_link_path': androidDeepLinkPath,
+    if (iosRedirectUrl != null) 'ios_redirect_url': iosRedirectUrl,
+    if (androidRedirectUrl != null) 'android_redirect_url': androidRedirectUrl,
+    // Deprecated: the server reads it as both platforms' URL, except a
+    // platform set on its own in the same body.
     if (redirectUrl != null) 'redirect_url': redirectUrl,
     if (fallbackUrl != null) 'fallback_url': fallbackUrl,
     if (ogTitle != null) 'og_title': ogTitle,
@@ -798,6 +1009,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? appId,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -819,6 +1035,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
           appId: appId,
           iosDeepLinkPath: iosDeepLinkPath,
           androidDeepLinkPath: androidDeepLinkPath,
+          iosRedirectUrl: iosRedirectUrl,
+          androidRedirectUrl: androidRedirectUrl,
           redirectUrl: redirectUrl,
           fallbackUrl: fallbackUrl,
           ogTitle: ogTitle,
@@ -980,6 +1198,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     Map<String, dynamic>? metadata,
     String? iosDeepLinkPath,
     String? androidDeepLinkPath,
+    String? iosRedirectUrl,
+    String? androidRedirectUrl,
+    @Deprecated(
+      'Use iosRedirectUrl and androidRedirectUrl. Still sets both on the server.',
+    )
     String? redirectUrl,
     String? fallbackUrl,
     String? ogTitle,
@@ -998,6 +1221,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
         metadata: metadata,
         iosDeepLinkPath: iosDeepLinkPath,
         androidDeepLinkPath: androidDeepLinkPath,
+        iosRedirectUrl: iosRedirectUrl,
+        androidRedirectUrl: androidRedirectUrl,
         redirectUrl: redirectUrl,
         fallbackUrl: fallbackUrl,
         ogTitle: ogTitle,
@@ -1118,11 +1343,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   @override
-  Future<AdtoLinkResolution> resolveLink(String username, String slug) async {
+  Future<AdtoLinkResolution> resolveLink(String username, String slug) =>
+      _resolveLink(username, slug);
+
+  Future<AdtoLinkResolution> _resolveLink(
+    String username,
+    String slug, {
+    Duration timeout = _httpTimeout,
+  }) async {
     final json = await _api(
       'GET',
       '/api/v1/resolve/${Uri.encodeComponent(username)}/${Uri.encodeComponent(slug)}',
       auth: false,
+      timeout: timeout,
       failure: 'Failed to resolve link',
     );
     return AdtoLinkResolution.fromJson(json as Map<String, dynamic>);
@@ -1147,12 +1380,28 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<AdtoLinkClick?> getInitialLink() async {
     _ensureInitialized();
 
+    // Let setup queue the launch link for delivery first.
+    if (_linksReady != null) await _linksReady!.future;
     if (_launchedFromHistory) return null;
     try {
-      final initialUri = await _appLinks.getInitialLink();
+      final initialUri = await _appLinks.getInitialLink().timeout(_auxTimeout);
       if (initialUri != null) {
-        if (isSensitiveUrl(initialUri)) return null;
-        return await _processOnce(initialUri, initial: true).$1;
+        // A host read may win the race with the first stream delivery.
+        final delivery = _deliverLink(
+          initialUri,
+          initial: true,
+          arrival: _launchArrival,
+        );
+        if (delivery == null) return null;
+        final (processing, arrival) = delivery;
+        final click = await processing;
+        if (click.error == null) {
+          // The app has this click: do not hold it. A newer tap stays held.
+          _readByApp[click] = true;
+          if (arrival > _newestArrival) _newestArrival = arrival;
+          if (_heldClick?.$2 == arrival) _heldClick = null;
+        }
+        return click;
       }
       return null;
     } catch (e) {
@@ -1186,6 +1435,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (_config == null || !_sdkState.enabled) return;
 
     try {
+      final generation = _consentGeneration;
       // Extract UTM parameters from original URI
       final utmParams = <String, String>{};
       originalUri.queryParameters.forEach((key, value) {
@@ -1257,8 +1507,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
       };
       if (linkParams.isNotEmpty) clickData['link_params'] = linkParams;
 
+      if (!_canSend(generation)) return;
       final body = jsonEncode(clickData);
-      final generation = _consentGeneration;
       final response = await _signedCall(
         () => _httpClient.post(
           Uri.parse('${_config!.effectiveBaseUrl}/api/v1/clicks'),
@@ -1266,8 +1516,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
           body: body,
         ),
         timeout: _httpTimeout,
-        stillWanted:
-            () => _sdkState.enabled && generation == _consentGeneration,
+        stillWanted: () => _canSend(generation),
       );
 
       if (response.statusCode == 200) {
@@ -1316,6 +1565,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // stops early and never caches the id, and most opens come later.
       // Bounded, so a read that hangs costs the id and not the open.
       final deviceId = await _guard(_deviceIdForTelemetry);
+      if (!_canSend(generation)) return;
       final body = jsonEncode({
         if (clickId != null) 'click_id': clickId,
         'username': username,
@@ -1336,8 +1586,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
           body: body,
         ),
         timeout: _httpTimeout,
-        stillWanted:
-            () => _sdkState.enabled && generation == _consentGeneration,
+        stillWanted: () => _canSend(generation),
       );
       if (response.statusCode == 404 || response.statusCode == 410) {
         // Not an open the server counts; the earlier one stands.
@@ -1941,8 +2190,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
         last = e;
         final decision = installRetryDecision(e.statusCode);
         if (decision != RetryDecision.retryNow ||
-            attempt == _installPostAttempts)
+            attempt == _installPostAttempts) {
           rethrow;
+        }
         final retryAfterMs = e.details?['retry_after_ms'];
         final retryAfter =
             retryAfterMs is int ? Duration(milliseconds: retryAfterMs) : null;
@@ -2031,8 +2281,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
       });
       // 200 or 404: the question is settled either way.
       await _installState.markReferrerClaimed(referrer.status);
-      if (verdict == null)
+      if (verdict == null) {
         _log('Install claim: unknown install, referrer retries stopped');
+      }
     } catch (e) {
       _log('Late referrer claim failed, will retry next launch: $e');
     }
@@ -2208,6 +2459,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// sent and the rest are skipped. Fire-and-forget.
   Future<void> _sendDevicePing() async {
     if (!_sdkState.enabled) return;
+    final generation = _consentGeneration;
     // The server's UTC day, which it keeps one row per device for.
     final today = _utcDay(_serverClock.now());
     if (_sdkState.pingDay == today) return;
@@ -2218,6 +2470,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       try {
         appVersion = (await _getAppInfo()).version;
       } catch (_) {}
+      if (!_canSend(generation)) return;
       final body = jsonEncode({
         'device_id': deviceId,
         if (appVersion != null) 'app_version': appVersion,
@@ -2252,9 +2505,18 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<EventSendOutcome> _postEventsBatch(
     List<Map<String, Object?>> batch,
   ) async {
+    final generation = _consentGeneration;
     try {
       await _installBeforeEvents();
-      final deviceId = await _deviceIdForTelemetry();
+      if (!_canSend(generation)) {
+        return EventSendOutcome.retry;
+      }
+      final deviceId = await _guard(_deviceIdForTelemetry);
+      // Collection turned off while this batch waited for the install
+      // (up to 45 s): it must not go out after the user said no.
+      if (!_canSend(generation)) {
+        return EventSendOutcome.retry;
+      }
       // The queue holds the phone's times; they go on the clock the batch is
       // signed on (nothing awaited in between), each by the gap known when
       // it was recorded, or the server would move them a second time.
@@ -2338,12 +2600,36 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? name,
     String? email,
     String? phone,
+    AdtoGender? gender,
   }) async {
     _ensureInitialized();
     // Skip the event when the customer and fields match the last identify,
-    // so apps can call this on every launch without duplicate rows.
-    final identifyKey = jsonEncode([customerId, name, email, phone]);
+    // so apps can call this on every launch without duplicate rows. The key
+    // of an identify without a gender is the one earlier versions wrote, so
+    // upgrading the SDK alone sends none.
+    final identifyKey = jsonEncode([
+      customerId,
+      name,
+      email,
+      phone,
+      if (gender != null) gender.wire,
+    ]);
     if (identifyKey == _sdkState.lastIdentify) return;
+    // While collection is off the identify waits in the queue and the key is
+    // not recorded (a held event can expire unsent), so skip a repeat that is
+    // already waiting there.
+    if (!_sdkState.enabled &&
+        _eventQueue.hasQueued(
+          (e) =>
+              e['type'] == 'identify' &&
+              e['customer_id'] == customerId &&
+              e['name'] == name &&
+              e['email'] == email &&
+              e['phone'] == phone &&
+              e['gender'] == gender?.wire,
+        )) {
+      return;
+    }
     await _sdkState.setCustomerId(
       customerId,
       identifyKey: _sdkState.enabled ? identifyKey : null,
@@ -2354,6 +2640,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (name != null) 'name': name,
       if (email != null) 'email': email,
       if (phone != null) 'phone': phone,
+      if (gender != null) 'gender': gender.wire,
     });
   }
 
@@ -2372,6 +2659,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
     AdtoTransactionType transactionType = AdtoTransactionType.purchase,
     Map<String, dynamic>? metadata,
   }) async {
+    _ensureInitialized();
+    // NaN or infinity (a failed parse of a store price) is no amount:
+    // sending it would fail the whole event, and 0 would be a wrong one.
+    if (!revenue.isFinite) {
+      _log('trackConversion: revenue $revenue is not a number, not tracked');
+      return;
+    }
     await _enqueueEvent({
       'type': 'conversion',
       'event_name':
@@ -2390,7 +2684,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (quantity != null) 'quantity': quantity,
       if (appStoreJws != null) 'app_store_jws': appStoreJws,
       'transaction_type': transactionType.wire,
-      if (metadata != null) 'metadata': metadata,
+      if (metadata != null) 'metadata': jsonSafeMetadata(metadata),
     });
   }
 
@@ -2402,7 +2696,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     await _enqueueEvent({
       'type': 'custom',
       'event_name': eventName,
-      if (data != null) 'metadata': data,
+      if (data != null) 'metadata': jsonSafeMetadata(data),
     });
   }
 
@@ -2452,18 +2746,18 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   Future<void> setEnabled(bool enabled) async {
     _ensureInitialized();
-    final was = _sdkState.enabled;
-    await _sdkState.setEnabled(enabled);
+    final generation = _consentGeneration;
+    final saved = _sdkState.setEnabled(enabled);
     if (!enabled) {
-      // Stop sending; queued events stay on the device, held link
-      // reports are dropped (a later consent must not report them).
+      // Stop sending. Queued events stay on the device and held link
+      // reports stay in memory, both sent if the user agrees again.
       _consentGeneration++;
-      _parkedLinks.clear();
       _eventQueue.stop();
       _stopInstallRetries();
+      await saved;
       return;
     }
-    if (was) return;
+    if (!await saved || generation != _consentGeneration) return;
     _eventQueue.start(sender: _postEventsBatch);
     unawaited(_eventQueue.flush());
     unawaited(_loadSdkConfig());
@@ -2553,6 +2847,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   /// Dispose resources
   Future<void> dispose() async {
+    // Before the first await: a link that resolves meanwhile goes nowhere.
+    _disposed = true;
+    _heldClick = null;
     await _linkSubscription?.cancel();
     await _pasteControlSubscription?.cancel();
     _pasteControlSubscription = null;
@@ -2641,16 +2938,16 @@ typedef _PastedLink = ({String url, int? mark});
 /// Parses an AdTo link URL into {username, slug}.
 ///
 /// Supported forms (public so it is unit-testable):
-///  - https://<username>.<linkRoot>/<slug>       production subdomain mode
+///  - `https://<username>.<linkRoot>/<slug>`       production subdomain mode
 ///    (linkRoot defaults to the API host; set `linkRootDomain` when links
 ///    live on a different root than the API, e.g. API `app.example.com`
 ///    with links `{username}.example.com`)
-///  - <baseHost>/r/<username>/<slug>             path mode
-///  - https://localhost:3000?user=<u>/<s>        development query mode
-///  - <scheme>://<anything>?…adto_l=<u>/<s>        custom scheme: every scheme
+///  - `<baseHost>/r/<username>/<slug>`             path mode
+///  - `https://localhost:3000?user=<u>/<s>`        development query mode
+///  - `<scheme>://<anything>?…adto_l=<u>/<s>`        custom scheme: every scheme
 ///    URI the server builds names its link in adto_l, because with a deep-link
 ///    path the host and path are the app's own route (myapp://products/42)
-///  - adto://<username>/<slug>                 development scheme, untagged
+///  - `adto://<username>/<slug>`                 development scheme, untagged
 Map<String, String>? parseAdtoUrl(
   Uri uri,
   String baseUrl, {

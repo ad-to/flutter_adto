@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Added an example showing how to use the advertising ID provider with flutter_adto.
+
 ## [1.1.0] - 2026-11-22
 
 No changes to the package. Released with flutter_adto 1.1.0, whose version it

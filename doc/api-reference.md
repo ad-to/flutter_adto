@@ -14,25 +14,25 @@ Everything below is exported by `package:flutter_adto/flutter_adto.dart`. Nullab
 
 | Member | Signature | Notes |
 |---|---|---|
-| `initialize` | `Future<void> initialize(AdtoConfig config)` | Once per process. Throws `configuration` when called twice; a failed call can be retried. Resolves after the cold-start link and, on the first launch, the install registration's first try (one that fails is tried again later in the session and on later launches). |
+| `initialize` | `Future<void> initialize(AdtoConfig config)` | Once per process. Throws `configuration` when called twice; a failed call can be retried. Starts handling the cold-start link without waiting for link resolution. On the first launch it waits for the install registration's first try (one that fails is tried again later in the session and on later launches). |
 | `dispose` | `Future<void> dispose()` | Cancels link listening and install retries, closes both streams, flushes the event queue (which can wait for an install try, as `flush` does), closes the HTTP client. The SDK cannot be initialized again afterwards. |
 
 ### Links
 
 | Member | Signature | Endpoint |
 |---|---|---|
-| `onLinkClick` | `Stream<AdtoLinkClick> get onLinkClick` | Broadcast stream. Emits for links opened while running and for the cold-start link. |
-| `getInitialLink` | `Future<AdtoLinkClick?> getInitialLink()` | The link that launched the app, consumed once per process; `null` without one or after a relaunch from the Android recents screen. |
-| `handleUrl` | `Future<AdtoLinkClick?> handleUrl(String url)` | An AdTo link tapped inside the app's own UI (chat, feed), which the system never hands back to the app: routed like an incoming link (`onLinkClick` emits it once, `inApp: true`) and counted as an app open, not a click. `null` for a URL that is not an AdTo link, and for an authentication callback. |
+| `onLinkClick` | `Stream<AdtoLinkClick> get onLinkClick` | Broadcasts the launch link and later opens. With no listener, the SDK holds the most recent valid click and delivers it to the first listener that subscribes within 60 seconds, even after `initialize()` returns. A `handleUrl` click is not held. Route on this or on `getInitialLink`, not both. |
+| `getInitialLink` | `Future<AdtoLinkClick?> getInitialLink()` | Returns the latest click for the launch URL, or `null` without one or after a relaunch from the Android recents screen. A click read this way is not held for a later `onLinkClick` listener. Reading does not log another open. |
+| `handleUrl` | `Future<AdtoLinkClick?> handleUrl(String url)` | An AdTo link tapped inside the app's own UI (chat, feed), which the system never hands back to the app: routed like an incoming link (`onLinkClick` emits it once, `inApp: true`) and counted as an app open, not a click. The return value is the click: it is not replayed to a listener that subscribes later. `null` for a URL that is not an AdTo link, and for an authentication callback. |
 | `resolveLink` | `Future<AdtoLinkResolution> resolveLink(String username, String slug)` | `GET /api/v1/resolve/{username}/{slug}`, public, unsigned. |
 
 ### Link management
 
 | Member | Signature | Endpoint |
 |---|---|---|
-| `createLink` | `Future<AdtoLink> createLink({required String slug, String? target, Map<String, dynamic>? metadata, String? appId, String? iosDeepLinkPath, String? androidDeepLinkPath, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `POST /api/v1/links`, expects 201 |
+| `createLink` | `Future<AdtoLink> createLink({required String slug, String? target, Map<String, dynamic>? metadata, String? appId, String? iosDeepLinkPath, String? androidDeepLinkPath, String? iosRedirectUrl, String? androidRedirectUrl, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `POST /api/v1/links`, expects 201. `iosRedirectUrl` and `androidRedirectUrl` are where an iPhone or iPad, and an Android phone, without the app go instead of the store; each platform uses its own. An omitted platform URL leaves that link-level override unset unless the deprecated `redirectUrl` supplies it. |
 | `createReferralLink` | `Future<AdtoLink> createReferralLink({required String customerId, String? campaign})` | `POST /api/v1/referral-links`; 201 the first time, 200 with the same link afterwards. Works with a plain SDK key. A new user who installs through it and signs up is recorded as the customer's referral. On that user's device, `install.link?.referrerCustomerId` (in `onAppInstalled` and `getAttributionData()`) names the customer; a reinstall (`install.isReinstall`) never records a referral. See [Referral programs](https://docs.adto.app/guides/referral-programs/). |
-| `updateLink` | `Future<AdtoLink> updateLink(String slug, {String? target, Map<String, dynamic>? metadata, String? iosDeepLinkPath, String? androidDeepLinkPath, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `PUT /api/v1/links/{slug}`. `null` keeps, `''` clears. |
+| `updateLink` | `Future<AdtoLink> updateLink(String slug, {String? target, Map<String, dynamic>? metadata, String? iosDeepLinkPath, String? androidDeepLinkPath, String? iosRedirectUrl, String? androidRedirectUrl, String? redirectUrl, String? fallbackUrl, String? ogTitle, String? ogDescription, String? ogImageUrl, String? label, String? campaign, String? adgroup, String? creative})` | `PUT /api/v1/links/{slug}`. `null` omits the field and keeps its stored value. `''` clears it. If you pass the deprecated `redirectUrl`, it sets or clears each omitted platform URL. |
 | `getLinks` | `Future<AdtoLinkPage> getLinks({int? limit, String? cursor})` | `GET /api/v1/links`; one page, newest first. `AdtoLinkPage` has `links`, `nextCursor` (pass it back as `cursor`) and `hasMore`. |
 | `getLink` | `Future<AdtoLink> getLink(String slug)` | `GET /api/v1/links/{slug}` |
 | `deleteLink` | `Future<void> deleteLink(String slug, {bool permanently = false})` | `DELETE /api/v1/links/{slug}`. The link stops working and leaves the lists; its clicks and the installs, events and app opens attributed to it stay, and the dashboard can restore it. `permanently: true` also deletes that history. |
@@ -54,9 +54,9 @@ Everything below is exported by `package:flutter_adto/flutter_adto.dart`. Nullab
 
 | Member | Signature | Notes |
 |---|---|---|
-| `identify` | `Future<void> identify({required String customerId, String? name, String? email, String? phone})` | Queues an `identify` event unless identical to the previous one; persists the customer id. |
-| `trackConversion` | `Future<void> trackConversion({required double revenue, String? currency, String? eventName, String? productId, String? transactionId, String? originalTransactionId, AdtoStore? store, AdtoPurchaseType? purchaseType, int? quantity, String? appStoreJws, AdtoTransactionType transactionType = AdtoTransactionType.purchase, Map<String, dynamic>? metadata})` | Queues a `conversion` event; `eventName` defaults to `purchase` (or `refund` / `cancel`). With `transactionId` and `store` a purchase reported twice counts once; a renewal names its first purchase as `originalTransactionId` and is credited to the same link; a refund is subtracted, a cancel counts nothing. `appStoreJws` is a StoreKit 2 `jwsRepresentation`: the server verifies it and takes the transaction id, price and currency from it. See [Revenue](#revenue-types). |
-| `trackEvent` | `Future<void> trackEvent(String eventName, {Map<String, dynamic>? data})` | Queues a `custom` event. |
+| `identify` | `Future<void> identify({required String customerId, String? name, String? email, String? phone, AdtoGender? gender})` | Queues an `identify` event unless identical to the previous one; persists the customer id. Pass `name`, `email` and `phone` whenever the app has them: the dashboard's Customers page shows and searches them. `gender` is an [AdtoGender](#customer-types): the customer's gender, sent to Meta with the customer's other details. |
+| `trackConversion` | `Future<void> trackConversion({required double revenue, String? currency, String? eventName, String? productId, String? transactionId, String? originalTransactionId, AdtoStore? store, AdtoPurchaseType? purchaseType, int? quantity, String? appStoreJws, AdtoTransactionType transactionType = AdtoTransactionType.purchase, Map<String, dynamic>? metadata})` | Queues a `conversion` event; `eventName` defaults to `purchase` (or `refund` / `cancel`). With `transactionId` and `store` a purchase reported twice counts once; a renewal names its first purchase as `originalTransactionId` and is credited to the same link; a refund is subtracted, a cancel counts nothing. `appStoreJws` is a StoreKit 2 `jwsRepresentation`: the server verifies it and takes the transaction id, price and currency from it. A `revenue` that is NaN or infinite tracks nothing. `metadata` is made JSON-safe as `trackEvent`'s `data` is. See [Revenue](#revenue-types). |
+| `trackEvent` | `Future<void> trackEvent(String eventName, {Map<String, dynamic>? data})` | Queues a `custom` event. `data` is sent as JSON: a `DateTime` as its ISO-8601 UTC string, an enum as its name, an object with `toJson()` as what it returns; NaN and infinite numbers and other objects are left out (`null` inside a list). Never throws for its values. |
 | `trackScreenView` | `Future<void> trackScreenView(String name, {Map<String, Object?>? params})` | Queues a `screen_view` event: `name` (trimmed, cut to 200 characters; an empty name sends nothing), the previous screen reported, and `params` reduced to strings (cut to 256 characters), finite numbers and booleans. Screen views count in no event total; the dashboard's **Screens after open** lists what people reached in the 30 minutes after a link opened the app, and a customer's and an install's **Screens** list their app sessions with the screens in each. `AdtoNavigatorObserver` calls it for you. |
 | `flush` | `Future<void> flush()` | Sends up to 100 queued events now (`POST /api/v1/events`). Before the install is registered, the batch first waits, at most 45 seconds, for an install try that is in flight or due, so it can carry the install id. |
 | `logout` | `Future<void> logout()` | Flushes, then forgets the customer id. |
@@ -155,7 +155,8 @@ A permanent link as the API returns it. All fields are `final`; `AdtoLink.fromJs
 | `metadata` | `Map<String, dynamic>?` | Returned as `customParameters` on attributed installs |
 | `ogTitle`, `ogDescription`, `ogImageUrl` | `String?` | Social preview overrides |
 | `iosDeepLinkPath`, `androidDeepLinkPath` | `String?` | In-app route per platform |
-| `redirectUrl` | `String?` | Mobile destination when the app is not installed |
+| `iosRedirectUrl`, `androidRedirectUrl` | `String?` | The link’s custom iOS and Android destinations for visitors without the app. `null` leaves that link-level override unset |
+| `redirectUrl` | `String?` | Deprecated. `null` from servers that return per-platform URLs. Older servers may return the shared URL |
 | `fallbackUrl` | `String?` | Desktop destination |
 | `label`, `campaign`, `adgroup`, `creative` | `String?` | Tracking defaults for every click |
 | `referrerCustomerId` | `String?` | On a referral link, the customer it belongs to |
@@ -183,7 +184,8 @@ One routing rule of a link (`AdtoLink.routingRules`). A tap that meets the rule'
 | `languages` | `List<String>?` | Primary language tags, lower case, e.g. `de` |
 | `percent` | `int?` | An A/B share of visitors, 1 to 100; shares stack in rule order |
 | `startsAt`, `endsAt` | `DateTime?` | Scheduled routing: the rule holds from `startsAt` until `endsAt` |
-| `target`, `redirectUrl`, `fallbackUrl` | `String?` | The link's destinations this rule replaces |
+| `target`, `iosRedirectUrl`, `androidRedirectUrl`, `fallbackUrl` | `String?` | The link's destinations this rule replaces; a rule that sets one platform's URL leaves the other on the link's own |
+| `redirectUrl` | `String?` | Deprecated. `null` from servers that return per-platform URLs. Older servers may return the shared URL |
 | `iosDeepLinkPath`, `androidDeepLinkPath` | `String?` | The in-app routes this rule replaces |
 
 ### AdtoLinkPage
@@ -290,6 +292,7 @@ The verdict on `onAppInstalled`, `currentAppInstall`, `getAttributionData()` and
 | `replayed` | `bool` | `false` | The server returned a stored verdict for a known attempt id |
 | `isReinstall` | `bool` | `false` | Server or client reinstall detection |
 | `installState` | `String?` | | `'install'`, `'reinstall'` or `'update'` |
+| `countedAs` | `String?` | | What the install counts as in AdTo's reports: `'install'`, `'reinstall'` or `'update'`. A reinstall after a long absence reads `'install'` while `isReinstall` stays `true` |
 | `claim` | `String?` | | `'upgraded'`, `'unchanged'` or `'rejected'` on claim responses |
 | `claimReason` | `String?` | | `'click_reuse'`, `'click_not_found'`, `'no_signal'`, `'already_deterministic'` or `'stale_click'` |
 | `appleSearchAds` | `AdtoAppleSearchAds?` | | `null` until a token was ever sent |
@@ -367,6 +370,14 @@ Which ad network has the install, in one shape for every network. A network has 
 ### AdtoAppInstallRequest and AppInfo
 
 `AdtoAppInstallRequest` is the wire model of the install registration (every field the SDK can send, all optional, `toJson` emits only non-null values). `AppInfo` carries the `package_info_plus` values the SDK reads (`appName`, `packageName`, `version`, `buildNumber`, `buildSignature`, `installerStore`, `installTime`, `updateTime`, with `installTimeMs` and `updateTimeMs` getters). Both are exported so the payload is inspectable, but the SDK builds them itself; you never construct them.
+
+## Customer types
+
+Argument of `identify`.
+
+| Enum | Values (wire) | Meaning |
+|---|---|---|
+| `AdtoGender` | `female` (`f`), `male` (`m`) | A customer's gender |
 
 ## Revenue types
 
