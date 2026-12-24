@@ -179,13 +179,15 @@ Events are saved on the phone and sent in batches. The dashboard shows them per 
 
 ```dart
 // Call after sign-up, after every sign-in, and at launch when a session is restored.
-// Pass name, email, phone and gender whenever the app has them; leave out the ones it doesn't.
+// Pass name, email, phone and gender whenever the app has them. Pass signInMethod only right
+// after the user signs up or signs in, and leave it out at launch.
 await adto.identify(
   customerId: user.id,
   name: user.name,
   email: user.email,
   phone: user.phone,
   gender: user.gender, // AdtoGender.female or AdtoGender.male
+  signInMethod: AdtoSignInMethod.google, // email, google, apple, facebook, github, phone, guest or other
 );
 
 // A purchase. The same transactionId is counted only once.
