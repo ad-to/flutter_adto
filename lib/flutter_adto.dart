@@ -177,20 +177,26 @@ abstract interface class FlutterAdto {
   /// [gender]: The customer's gender, sent to Meta with the customer's
   /// other details.
   ///
+  /// [signInMethod]: How the customer signed up or signed in, for example
+  /// `signInMethod: AdtoSignInMethod.google`. Leave it out when the app does
+  /// not know it, as when it restores a session at launch.
+  ///
   /// The first identify of a new [customerId] on a fresh install (≤ 30 days)
   /// is the customer's 'signup' lead — call it right after signup and login.
   /// Existing users identified for the first time on an older install are
   /// not counted.
   ///
-  /// A repeat call with the same [customerId], [name], [email], [phone] and
-  /// [gender] as the last one is skipped, so calling this on every launch is
-  /// safe; changing any field (or a [logout]) sends a new identify.
+  /// A repeat call with the same [customerId], [name], [email], [phone],
+  /// [gender] and [signInMethod] as the last one is skipped, so calling this
+  /// on every launch is safe; changing any field (or a [logout]) sends a new
+  /// identify.
   Future<void> identify({
     required String customerId,
     String? name,
     String? email,
     String? phone,
     AdtoGender? gender,
+    AdtoSignInMethod signInMethod = AdtoSignInMethod.unknown,
   });
 
   /// Track a revenue conversion; revenue reaches the dashboard's per-link

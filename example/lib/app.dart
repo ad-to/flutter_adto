@@ -121,7 +121,10 @@ class TrailsApp extends ChangeNotifier {
     final r = Random.secure();
     userId =
         'u_${List.generate(10, (_) => r.nextInt(36).toRadixString(36)).join()}';
-    await adto.identify(customerId: userId!);
+    await adto.identify(
+      customerId: userId!,
+      signInMethod: AdtoSignInMethod.guest,
+    );
     note('Signed up as $userId');
   }
 

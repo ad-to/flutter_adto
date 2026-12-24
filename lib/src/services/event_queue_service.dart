@@ -132,6 +132,10 @@ class EventQueueService {
   bool hasQueued(bool Function(Map<String, Object?> event) test) =>
       _queue.any(test);
 
+  /// The latest event of [type] waiting in the queue, or null.
+  Map<String, Object?>? lastQueued(String type) =>
+      _queue.where((e) => e['type'] == type).lastOrNull;
+
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting
   int get droppedCount => _droppedEvents;

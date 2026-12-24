@@ -9,7 +9,7 @@ reported, so the dashboard shows where people went after a link opened the app.
 |---|---|
 | A shared trail opens the installed app on it | `onLinkClick`, `clickParams.deepLink` (`adto_deeplink=trails/2`) |
 | A new install lands on the shared trail after signing up | `onAppInstalled`, `deepLink` / `routing.deepLink` |
-| Sign up (a random id, no name or email) | `identify(customerId:)`; on an install credited to a referral link the server records the referral |
+| Sign up (a random id, no name or email) | `identify(customerId:, signInMethod:)`; on an install credited to a referral link the server records the referral |
 | Invite friends | `createReferralLink(customerId:)` |
 | Share a trail | the referral link with `adto_deeplink=trails/<id>` per share |
 | Go Pro (a demo purchase) | `trackConversion(...)` with a transaction id, store and plan |

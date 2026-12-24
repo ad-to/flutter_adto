@@ -2601,34 +2601,45 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? email,
     String? phone,
     AdtoGender? gender,
+    AdtoSignInMethod signInMethod = AdtoSignInMethod.unknown,
   }) async {
     _ensureInitialized();
+    // An unknown method is not sent, so it cannot replace one the server has.
+    final method =
+        signInMethod == AdtoSignInMethod.unknown ? null : signInMethod.wire;
     // Skip the event when the customer and fields match the last identify,
     // so apps can call this on every launch without duplicate rows. The key
-    // of an identify without a gender is the one earlier versions wrote, so
-    // upgrading the SDK alone sends none.
+    // of an identify without a gender or a sign-in method is the one earlier
+    // versions wrote, so upgrading the SDK alone sends none.
     final identifyKey = jsonEncode([
       customerId,
       name,
       email,
       phone,
-      if (gender != null) gender.wire,
+      // With a method the gender keeps its place, so neither reads as the other.
+      if (gender != null || method != null) gender?.wire,
+      if (method != null) method,
     ]);
     if (identifyKey == _sdkState.lastIdentify) return;
     // While collection is off the identify waits in the queue and the key is
     // not recorded (a held event can expire unsent), so skip a repeat that is
-    // already waiting there.
-    if (!_sdkState.enabled &&
-        _eventQueue.hasQueued(
-          (e) =>
-              e['type'] == 'identify' &&
-              e['customer_id'] == customerId &&
-              e['name'] == name &&
-              e['email'] == email &&
-              e['phone'] == phone &&
-              e['gender'] == gender?.wire,
-        )) {
-      return;
+    // already waiting there. One with a method is a repeat only of the latest
+    // identify waiting: Google, Apple, then Google again ends with Google.
+    bool isRepeat(Map<String, Object?> e) =>
+        e['type'] == 'identify' &&
+        e['customer_id'] == customerId &&
+        e['name'] == name &&
+        e['email'] == email &&
+        e['phone'] == phone &&
+        e['gender'] == gender?.wire &&
+        e['sign_in_method'] == method;
+    if (!_sdkState.enabled) {
+      final latest = method == null ? null : _eventQueue.lastQueued('identify');
+      if (method == null
+          ? _eventQueue.hasQueued(isRepeat)
+          : latest != null && isRepeat(latest)) {
+        return;
+      }
     }
     await _sdkState.setCustomerId(
       customerId,
@@ -2641,6 +2652,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (email != null) 'email': email,
       if (phone != null) 'phone': phone,
       if (gender != null) 'gender': gender.wire,
+      if (method != null) 'sign_in_method': method,
     });
   }
 

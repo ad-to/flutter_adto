@@ -54,7 +54,7 @@ Everything below is exported by `package:flutter_adto/flutter_adto.dart`. Nullab
 
 | Member | Signature | Notes |
 |---|---|---|
-| `identify` | `Future<void> identify({required String customerId, String? name, String? email, String? phone, AdtoGender? gender})` | Queues an `identify` event unless identical to the previous one; persists the customer id. Pass `name`, `email` and `phone` whenever the app has them: the dashboard's Customers page shows and searches them. `gender` is an [AdtoGender](#customer-types): the customer's gender, sent to Meta with the customer's other details. |
+| `identify` | `Future<void> identify({required String customerId, String? name, String? email, String? phone, AdtoGender? gender, AdtoSignInMethod signInMethod = AdtoSignInMethod.unknown})` | Queues an `identify` event unless identical to the previous one; persists the customer id. Pass `name`, `email` and `phone` whenever the app has them: the dashboard's Customers page shows and searches them. `gender` is an [AdtoGender](#customer-types): the customer's gender, sent to Meta with the customer's other details. `signInMethod` is an [AdtoSignInMethod](#customer-types): how the customer signed up or signed in, for example `AdtoSignInMethod.google`; `unknown`, the default, is not sent. |
 | `trackConversion` | `Future<void> trackConversion({required double revenue, String? currency, String? eventName, String? productId, String? transactionId, String? originalTransactionId, AdtoStore? store, AdtoPurchaseType? purchaseType, int? quantity, String? appStoreJws, AdtoTransactionType transactionType = AdtoTransactionType.purchase, Map<String, dynamic>? metadata})` | Queues a `conversion` event; `eventName` defaults to `purchase` (or `refund` / `cancel`). With `transactionId` and `store` a purchase reported twice counts once; a renewal names its first purchase as `originalTransactionId` and is credited to the same link; a refund is subtracted, a cancel counts nothing. `appStoreJws` is a StoreKit 2 `jwsRepresentation`: the server verifies it and takes the transaction id, price and currency from it. A `revenue` that is NaN or infinite tracks nothing. `metadata` is made JSON-safe as `trackEvent`'s `data` is. See [Revenue](#revenue-types). |
 | `trackEvent` | `Future<void> trackEvent(String eventName, {Map<String, dynamic>? data})` | Queues a `custom` event. `data` is sent as JSON: a `DateTime` as its ISO-8601 UTC string, an enum as its name, an object with `toJson()` as what it returns; NaN and infinite numbers and other objects are left out (`null` inside a list). Never throws for its values. |
 | `trackScreenView` | `Future<void> trackScreenView(String name, {Map<String, Object?>? params})` | Queues a `screen_view` event: `name` (trimmed, cut to 200 characters; an empty name sends nothing), the previous screen reported, and `params` reduced to strings (cut to 256 characters), finite numbers and booleans. Screen views count in no event total; the dashboard's **Screens after open** lists what people reached in the 30 minutes after a link opened the app, and a customer's and an install's **Screens** list their app sessions with the screens in each. `AdtoNavigatorObserver` calls it for you. |
@@ -373,11 +373,12 @@ Which ad network has the install, in one shape for every network. A network has 
 
 ## Customer types
 
-Argument of `identify`.
+Arguments of `identify`.
 
 | Enum | Values (wire) | Meaning |
 |---|---|---|
 | `AdtoGender` | `female` (`f`), `male` (`m`) | A customer's gender |
+| `AdtoSignInMethod` | `unknown` (not sent), `email`, `google`, `apple`, `facebook`, `github`, `phone`, `guest`, `other` | How a customer signed up or signed in; `email` is email and password |
 
 ## Revenue types
 

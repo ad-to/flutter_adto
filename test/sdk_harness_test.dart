@@ -1404,6 +1404,219 @@ void main() {
         expect(identifyEvents(), isEmpty);
       },
     );
+
+    const waitingConfig = AdtoConfig(
+      apiKey: 'adto_0123456789abcdef0123456789abcdef',
+      baseUrl: 'https://api.adto.app',
+      linkRootDomain: 'adto.app',
+      enabled: false,
+    );
+
+    String? storedLastIdentify() =>
+        (jsonDecode(
+              File('${h.dir.path}/.adto_sdk_state.json').readAsStringSync(),
+            )
+            as Map)['last_identify'];
+
+    test('the event carries every sign-in method by its wire value', () async {
+      const wire = {
+        AdtoSignInMethod.email: 'email',
+        AdtoSignInMethod.google: 'google',
+        AdtoSignInMethod.apple: 'apple',
+        AdtoSignInMethod.facebook: 'facebook',
+        AdtoSignInMethod.github: 'github',
+        AdtoSignInMethod.phone: 'phone',
+        AdtoSignInMethod.guest: 'guest',
+        AdtoSignInMethod.other: 'other',
+      };
+      expect({
+        ...wire.keys,
+        AdtoSignInMethod.unknown,
+      }, AdtoSignInMethod.values.toSet());
+      await FlutterAdto().initialize(config);
+      for (final method in wire.keys) {
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          signInMethod: method,
+        );
+      }
+      await FlutterAdto().flush();
+      await h.settle();
+      expect(identifyEvents().map((e) => e['sign_in_method']), wire.values);
+    });
+
+    test(
+      'an unknown sign-in method leaves the event and the stored key as they were',
+      () async {
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().identify(customerId: 'cust-1', name: 'Ada');
+        expect(storedLastIdentify(), '["cust-1","Ada",null,null]');
+        // Naming the default is the same call: skipped.
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          name: 'Ada',
+          signInMethod: AdtoSignInMethod.unknown,
+        );
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          name: 'Ada',
+          gender: AdtoGender.female,
+        );
+        expect(storedLastIdentify(), '["cust-1","Ada",null,null,"f"]');
+        await FlutterAdto().flush();
+        await h.settle();
+        final events = identifyEvents();
+        expect(events, hasLength(2));
+        for (final e in events) {
+          expect(e.containsKey('sign_in_method'), isFalse);
+        }
+      },
+    );
+
+    test(
+      'a changed sign-in method is sent, a repeated one is skipped',
+      () async {
+        await FlutterAdto().initialize(config);
+        Future<void> signIn(AdtoSignInMethod method, {AdtoGender? gender}) =>
+            FlutterAdto().identify(
+              customerId: 'cust-1',
+              gender: gender,
+              signInMethod: method,
+            );
+        await signIn(AdtoSignInMethod.google);
+        await signIn(AdtoSignInMethod.google);
+        await signIn(AdtoSignInMethod.apple);
+        await signIn(AdtoSignInMethod.google);
+        await signIn(AdtoSignInMethod.google, gender: AdtoGender.male);
+        await signIn(AdtoSignInMethod.google, gender: AdtoGender.male);
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(
+          identifyEvents().map((e) => [e['sign_in_method'], e['gender']]),
+          [
+            ['google', null],
+            ['apple', null],
+            ['google', null],
+            ['google', 'm'],
+          ],
+        );
+      },
+    );
+
+    test(
+      'an identify stored before sign-in methods is not sent again, one with a method is',
+      () async {
+        File('${h.dir.path}/.adto_sdk_state.json').writeAsStringSync(
+          jsonEncode({
+            'customer_id': 'cust-1',
+            'last_identify': '["cust-1","Ada",null,null,"f"]',
+          }),
+        );
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        Future<void> identify([
+          AdtoSignInMethod method = AdtoSignInMethod.unknown,
+        ]) => FlutterAdto().identify(
+          customerId: 'cust-1',
+          name: 'Ada',
+          gender: AdtoGender.female,
+          signInMethod: method,
+        );
+        await identify();
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents(), isEmpty);
+        await identify(AdtoSignInMethod.apple);
+        await FlutterAdto().flush();
+        await h.settle();
+        expect(identifyEvents().single['sign_in_method'], 'apple');
+      },
+    );
+
+    test(
+      'an identify that failed to send keeps its sign-in method over a restart',
+      () async {
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        h.answer =
+            (request) async =>
+                request.url.path == '/api/v1/events'
+                    ? http.Response('{}', 503)
+                    : null;
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          signInMethod: AdtoSignInMethod.phone,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        final refused = identifyEvents().single;
+        expect(EventQueueService().pendingCount, 1);
+
+        await h.relaunch();
+        h.answer = null;
+        await FlutterAdto().initialize(config);
+        // The same sign-in as before the restart: skipped.
+        await FlutterAdto().identify(
+          customerId: 'cust-1',
+          signInMethod: AdtoSignInMethod.phone,
+        );
+        await FlutterAdto().flush();
+        await h.settle();
+        final sent = identifyEvents().single;
+        expect(sent['sign_in_method'], 'phone');
+        expect(sent['client_event_id'], refused['client_event_id']);
+      },
+    );
+
+    test('logout sends the sign-in method and then forgets it', () async {
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      Future<void> signIn() => FlutterAdto().identify(
+        customerId: 'cust-1',
+        signInMethod: AdtoSignInMethod.email,
+      );
+      await signIn();
+      await FlutterAdto().logout();
+      await h.settle();
+      expect(identifyEvents().single['sign_in_method'], 'email');
+      await signIn();
+      await FlutterAdto().flush();
+      await h.settle();
+      expect(identifyEvents().map((e) => e['sign_in_method']), [
+        'email',
+        'email',
+      ]);
+    });
+
+    test(
+      'while collection is off, sign-in methods wait in order over a restart',
+      () async {
+        await FlutterAdto().initialize(waitingConfig);
+        for (final method in [
+          AdtoSignInMethod.google,
+          AdtoSignInMethod.google,
+          AdtoSignInMethod.apple,
+          AdtoSignInMethod.google,
+        ]) {
+          await FlutterAdto().identify(
+            customerId: 'cust-1',
+            signInMethod: method,
+          );
+        }
+        await h.settle();
+        expect(identifyEvents(), isEmpty);
+
+        await h.relaunch();
+        await FlutterAdto().initialize(waitingConfig);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(identifyEvents().map((e) => e['sign_in_method']), [
+          'google',
+          'apple',
+          'google',
+        ]);
+      },
+    );
   });
 
   test(
