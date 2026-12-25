@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *    never re-logs the cold-start link.
  *  - domainVerification: App Links verification per declared host (12+).
  */
-object AdtoDevice {
+internal object AdtoDevice {
     const val DEFAULT_REFERRER_TIMEOUT_MS = 5000L
     const val MIN_REFERRER_TIMEOUT_MS = 500L
     const val MAX_REFERRER_TIMEOUT_MS = 60_000L
