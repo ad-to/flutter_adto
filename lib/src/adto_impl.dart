@@ -1116,7 +1116,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
         timeout: timeout ?? _httpTimeout,
       );
       final config = AdtoSdkConfig.fromJson(json as Map<String, dynamic>);
-      await _sdkConfig.save(config);
+      // Collection may have gone off while the answer was on its way.
+      if (_canSend(generation)) await _sdkConfig.save(config);
       return config;
     } catch (e) {
       _log('App settings not refreshed: $e');
@@ -1474,7 +1475,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       });
 
       // Device identifiers for the click record, sent only when the
-      // device tier is collected (N1 item 1).
+      // device tier is collected; the OS version goes out without it too.
       String? deviceId;
       String? deviceModel;
       String? osVersion;
@@ -1487,6 +1488,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
         _cachedHardware = hardware;
         deviceModel = hardware.deviceModel;
         osVersion = hardware.osVersion;
+      } else {
+        osVersion = await _guard(
+          () => _deviceHardwareService.osVersion(
+            isAndroid: _isAndroid,
+            isIOS: _isIOS,
+          ),
+        );
       }
 
       // the launching intent's referrer package (Branch
@@ -2930,9 +2938,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
     // The customer can't be read, but must not come back once it can.
     if (_sdkState.unreadable) return _sdkState.recordLogout();
     if (_sdkState.denied) return;
-    final generation = _consentGeneration;
-    await _eventQueue.flush();
-    if (generation == _consentGeneration) await _sdkState.setCustomerId(null);
+    // Forgotten before the first wait, so an event tracked without awaiting
+    // this call has no customer. The queued ones keep theirs.
+    final forgotten = _sdkState.setCustomerId(null);
+    await Future.wait([forgotten, _eventQueue.flush()]);
   }
 
   // An enable must never overtake a denial, including one whose cleanup
@@ -3063,13 +3072,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
       final verdict = AdtoAppInstallResponse.fromJson(
         json as Map<String, dynamic>,
       );
-      _lastInstallId ??= verdict.installId;
-      unawaited(_sdkState.setInstallId(verdict.installId));
+      // After a no, also one followed by a yes, the answer to a question
+      // asked before it is neither saved nor acted on.
+      if (_canSend(generation)) {
+        _lastInstallId ??= verdict.installId;
+        unawaited(_sdkState.setInstallId(verdict.installId));
+      }
       return verdict;
     } on AdtoError catch (e) {
       if (e.statusCode == 404) {
         // An install id the server lost: register again.
-        if (e.code == 'install_not_found') unawaited(_recoverInstall());
+        if (e.code == 'install_not_found' && _canSend(generation)) {
+          unawaited(_recoverInstall());
+        }
         return null; // no install known for this device
       }
       rethrow;
