@@ -120,6 +120,35 @@ void main() {
     expect(h.paths, isNot(contains('POST /api/v1/events')));
   });
 
+  test(
+    'the same identify is sent again after a no that could not be saved',
+    () async {
+      final sdk = FlutterAdto();
+      await sdk.initialize(const AdtoConfig(apiKey: key, enabled: false));
+      await sdk.identify(customerId: 'A');
+      await IOOverrides.runZoned(
+        () => expectLater(sdk.setEnabled(false), storageError),
+        createFile: (path) {
+          if (path == '${state.path}.tmp') {
+            throw const FileSystemException('state unavailable');
+          }
+          return Zone.root.run(() => File(path));
+        },
+      );
+      await h.relaunch();
+      final next = FlutterAdto();
+      await next.initialize(config);
+      await next.identify(customerId: 'A');
+      await next.flush();
+      await h.until(() => h.paths.contains('POST /api/v1/events'));
+      final sent = h.requests.where((r) => r.url.path == '/api/v1/events');
+      final events = jsonDecode(sent.single.body)['events'] as List;
+      expect(events.single, containsPair('type', 'identify'));
+      expect(events.single, containsPair('customer_id', 'A'));
+      expect(File('${h.dir.path}/.adto_logout.json').existsSync(), isFalse);
+    },
+  );
+
   test('a transient denial failure recovers before a racing enable', () async {
     final sdk = FlutterAdto();
     await sdk.initialize(const AdtoConfig(apiKey: key, enabled: false));

@@ -10,7 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - **An opt-out that could not be saved kept the queued events**, which the next start sent.
-  `setEnabled(false)` now clears them even when it throws because the choice could not be saved.
+  `setEnabled(false)` now clears them even when it throws because the choice could not be saved,
+  and the next start forgets the customer, so the same `identify` is sent again.
 - **Closing the app during a write could register the install a second time**: the file that
   records the registration was written in place, and a half-written one read as none. It and
   the cached settings are now replaced in one step, with their times in UTC.

@@ -273,9 +273,9 @@ abstract interface class FlutterAdto {
   /// Throws [AdtoError] of type [AdtoErrorType.configuration] if saving
   /// the denial fails twice or clearing the queue fails. Collection stays
   /// off in this process. Retry `setEnabled(false)` before enabling again.
-  /// An unsaved choice may be lost on restart, and the next launch can then
-  /// send the events queued earlier. With a saved denial, [initialize] retries
-  /// cleanup before starting and throws if it fails.
+  /// The queued events are cleared all the same, but an unsaved choice is lost
+  /// on restart: the next launch may collect again. With a saved denial,
+  /// [initialize] retries cleanup before starting and throws if it fails.
   ///
   /// If the saved choice exists but can't be read (file protection, an I/O or
   /// permission error, an unknown storage folder), collection is off. The SDK

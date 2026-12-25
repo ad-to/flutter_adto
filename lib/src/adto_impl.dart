@@ -2945,6 +2945,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
       await _sdkState.setEnabled(false);
     } catch (_) {
       saved = false;
+      // The saved state still names the customer, whose identify may be among
+      // the events dropped below: the next start must not skip it as sent.
+      await _sdkState.recordLogout();
     }
     // What was waiting is dropped even when the no could not be saved: the
     // next start reads the old choice, and would send it.

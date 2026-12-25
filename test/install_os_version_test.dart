@@ -33,7 +33,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (_) async => deviceInfo);
     await FlutterAdto().initialize(config);
-    await h.settle();
+    await h.until(() => h.paths.contains('POST /api/v1/app-installs'));
     final install = h.requests.singleWhere(
       (r) => r.url.path == '/api/v1/app-installs',
     );

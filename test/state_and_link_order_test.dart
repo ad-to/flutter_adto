@@ -42,7 +42,7 @@ void main() {
     await FlutterAdto().identify(customerId: 'cust-1', name: 'Ada');
     await FlutterAdto().identify(customerId: 'cust-1', name: 'Ada');
     await FlutterAdto().setEnabled(true);
-    await h.settle();
+    await h.until(() => _sentEvents(h).isNotEmpty);
     final identifies =
         _sentEvents(h).where((e) => e['type'] == 'identify').toList();
     expect(identifies, hasLength(1));
@@ -82,7 +82,7 @@ void main() {
       }
       await FlutterAdto().trackEvent('cart');
       await FlutterAdto().setEnabled(true);
-      await h.settle();
+      await h.until(() => _sentEvents(h).isNotEmpty);
       expect(_sentEvents(h).map((e) => e['customer_id']), ['A', 'B', 'A', 'A']);
     },
   );
@@ -94,7 +94,7 @@ void main() {
     await FlutterAdto().initialize(_waiting);
     await FlutterAdto().identify(customerId: 'A');
     await FlutterAdto().setEnabled(true);
-    await h.settle();
+    await h.until(() => _sentEvents(h).isNotEmpty);
     expect(_sentEvents(h), hasLength(1));
   });
 
@@ -112,7 +112,7 @@ void main() {
       await FlutterAdto().identify(customerId: 'A', gender: gender);
     }
     await FlutterAdto().setEnabled(true);
-    await h.settle();
+    await h.until(() => _sentEvents(h).isNotEmpty);
     expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm', 'f', null]);
   });
 
@@ -135,7 +135,7 @@ void main() {
       );
     }
     await FlutterAdto().setEnabled(true);
-    await h.settle();
+    await h.until(() => _sentEvents(h).isNotEmpty);
     expect(_sentEvents(h).map((e) => (e['sign_in_method'], e['gender'])), [
       ('google', 'f'),
       ('google', 'm'),
@@ -159,7 +159,7 @@ void main() {
       }
       await FlutterAdto().trackEvent('cart');
       await FlutterAdto().setEnabled(true);
-      await h.settle();
+      await h.until(() => _sentEvents(h).isNotEmpty);
       expect(_sentEvents(h).map((e) => (e['customer_id'], e['gender'])), [
         ('A', 'f'),
         ('B', 'm'),
@@ -179,7 +179,7 @@ void main() {
       await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
       await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.male);
       await FlutterAdto().setEnabled(true);
-      await h.settle();
+      await h.until(() => _sentEvents(h).isNotEmpty);
       expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm']);
     },
   );
@@ -231,7 +231,7 @@ void main() {
     expect(_sentEvents(h), isEmpty);
     await identify();
     await FlutterAdto().flush();
-    await h.settle();
+    await h.until(() => _sentEvents(h).isNotEmpty);
     expect(_sentEvents(h).single['gender'], 'f');
   });
 
