@@ -1,0 +1,5 @@
+{
+  "ADTO_API_KEY": "adto_paste_your_key_here",
+  "ADTO_BASE_URL": "https://api.adto.app",
+  "ADTO_LINK_ROOT_DOMAIN": "adto.app"
+}

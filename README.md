@@ -380,13 +380,15 @@ It compares the bundle ID or package, the iOS URL scheme, App Links verification
 - [`llms.txt`](llms.txt): the same reference in one file, for AI coding tools.
 - [`example/`](example): a Flutter app with every flow. Copy `env/dev.json.example` to
   `env/dev.json`, then `flutter run --dart-define-from-file=env/dev.json`.
+- [`example_shop/`](example_shop): a product catalog where sharing a product makes its AdTo
+  link, and the link opens the product's page, before or after the install.
 - [React Native SDK](https://github.com/ad-to/react-native-adto), which matches this one: the
   same wire contract and test fixtures, and the same Kotlin and Swift for the native reads.
 
 ## Development
 
 ```bash
-dart format --output=none --set-exit-if-changed lib test tool example/lib
+dart format --output=none --set-exit-if-changed lib test tool example/lib example_shop/lib
 flutter analyze
 flutter test
 ```
