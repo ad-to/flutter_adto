@@ -124,7 +124,7 @@ void main() {
     'the same identify is sent again after a no that could not be saved',
     () async {
       final sdk = FlutterAdto();
-      await sdk.initialize(const AdtoConfig(apiKey: key, enabled: false));
+      await sdk.initialize(config);
       await sdk.identify(customerId: 'A');
       await IOOverrides.runZoned(
         () => expectLater(sdk.setEnabled(false), storageError),
@@ -135,6 +135,7 @@ void main() {
           return Zone.root.run(() => File(path));
         },
       );
+      expect(h.paths, isNot(contains('POST /api/v1/events')));
       await h.relaunch();
       final next = FlutterAdto();
       await next.initialize(config);
