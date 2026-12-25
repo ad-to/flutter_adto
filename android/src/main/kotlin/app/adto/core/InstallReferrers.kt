@@ -36,11 +36,12 @@ import java.util.concurrent.atomic.AtomicReference
  *
  *   { "<store>": { status, referrer?, clickTs?, installBeginTs?,
  *                  clickServerTs?, installBeginServerTs?, installVersion?,
- *                  instant?, attempts, waitMs, error? } }
+ *                  instant?, installer?, attempts, waitMs, error? } }
  *
  * Stores: google_play | huawei | samsung | xiaomi | vivo. Only the stores
  * that were asked for appear; every entry carries `status`, `attempts` and
- * `waitMs`. Epochs are milliseconds. Status vocabulary (shared with the
+ * `waitMs`, and the store that installed the app has `installer: true`.
+ * Epochs are milliseconds. Status vocabulary (shared with the
  * server's install row):
  *
  *   ok                    a non-empty referrer was read
@@ -640,6 +641,7 @@ internal class InstallReferrerOrchestrator(
 ) {
     fun read(timeoutMs: Long, stores: List<String>): Map<String, Any> {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val installer = installerPackage(context)
         val readers = stores.distinct().mapNotNull(readerFor)
         val futures: List<Pair<ReferrerReader, Future<Map<String, Any>>>> = readers.map { reader ->
             reader to pool.submit<Map<String, Any>> { reader.read() }
@@ -647,7 +649,7 @@ internal class InstallReferrerOrchestrator(
         val out = LinkedHashMap<String, Any>()
         for ((reader, future) in futures) {
             val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            out[reader.store] = try {
+            val entry: Map<String, Any> = try {
                 future.get(remaining, TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {
                 reader.cancel()
@@ -665,11 +667,23 @@ internal class InstallReferrerOrchestrator(
                     "waitMs" to reader.elapsedMs(),
                 )
             }
+            // The SDK reads again later when the store that installed the app has not answered.
+            out[reader.store] =
+                if (installer != null && installer == STORE_PACKAGES[reader.store]) entry + ("installer" to true) else entry
         }
         return out
     }
 
     private companion object {
+        /** The package each store installs apps as. */
+        val STORE_PACKAGES = mapOf(
+            ReferrerStores.GOOGLE_PLAY to PlayReferrerReader.PLAY_STORE_PACKAGE,
+            ReferrerStores.HUAWEI to "com.huawei.appmarket",
+            ReferrerStores.SAMSUNG to "com.sec.android.app.samsungapps",
+            ReferrerStores.XIAOMI to "com.xiaomi.mipicks",
+            ReferrerStores.VIVO to "com.vivo.appstore",
+        )
+
         fun defaultReader(context: Context, store: String): ReferrerReader? = when (store) {
             ReferrerStores.GOOGLE_PLAY -> PlayReferrerReader(context)
             ReferrerStores.HUAWEI -> HuaweiReferrerReader(context)
@@ -679,6 +693,18 @@ internal class InstallReferrerOrchestrator(
             else -> null // unknown store names are silently left out of the result
         }
     }
+}
+
+/** The package that installed this app, null when the system does not say. */
+internal fun installerPackage(context: Context): String? = try {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getInstallerPackageName(context.packageName)
+    }
+} catch (_: Throwable) {
+    null
 }
 
 /** Whether a package is installed and visible (needs a `<queries>` entry on API 30+). */

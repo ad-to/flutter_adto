@@ -112,8 +112,11 @@ class ReferrerRead {
 /// Winner rule: among stores that returned a non-empty referrer, one that
 /// names a click (`adto_click`) beats one that does not; then the latest
 /// `installBeginTimestamp` wins (Branch `InstallReferrers.kt`), and Google
-/// Play wins ties and unknown timestamps. Meta's provider stays on its own
-/// channel call (it is a click record, not a store referrer).
+/// Play wins ties and unknown timestamps. While the store that installed the
+/// app has not answered (a transient status), only a referrer that names a
+/// click settles the read: otherwise that store's status is the result, so a
+/// later launch reads again. Meta's provider stays on its own channel call
+/// (it is a click record, not a store referrer).
 class InstallReferrerService {
   InstallReferrerService({IdentifierChannel? channel})
     : _channel = channel ?? IdentifierChannel();
@@ -241,7 +244,7 @@ class InstallReferrerService {
     int? waitMs,
   }) {
     bool namesClick(StoreReferrer s) => _clickTag.hasMatch(s.referrer!);
-    final candidates =
+    var candidates =
         all.values
             .where(
               (s) =>
@@ -249,6 +252,12 @@ class InstallReferrerService {
                   !ReferrerResult.isOrganicReferrer(s.referrer),
             )
             .toList();
+    // The store that installed the app, when it still owes its answer.
+    final owed =
+        all.values
+            .where((s) => s.installer && !ReferrerStatus.isDefinitive(s.status))
+            .firstOrNull;
+    if (owed != null && !candidates.any(namesClick)) candidates = [];
     final totalWait =
         waitMs ??
         all.values.fold<int>(0, (m, s) => s.waitMs > m ? s.waitMs : m);
@@ -280,10 +289,11 @@ class InstallReferrerService {
         all: all,
       );
     }
-    // No referrer anywhere: Play's own status describes the read (organic,
-    // feature_not_supported, …); without a Play entry take the first one.
+    // No referrer: the owed store's status describes the read, else Play's
+    // own (organic, feature_not_supported, …), else the first one.
     final play = all['google_play'];
-    final primary = play ?? (all.values.isEmpty ? null : all.values.first);
+    final primary =
+        owed ?? play ?? (all.values.isEmpty ? null : all.values.first);
     if (primary == null) {
       return ReferrerResult.none(
         ReferrerStatus.notAvailable,

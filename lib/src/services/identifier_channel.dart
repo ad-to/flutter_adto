@@ -305,6 +305,7 @@ class StoreReferrer {
     this.attempts = 0,
     this.waitMs = 0,
     this.error,
+    this.installer = false,
   });
 
   /// 'google_play' | 'huawei' | 'samsung' | 'xiaomi' | 'vivo'
@@ -327,6 +328,9 @@ class StoreReferrer {
   final int waitMs;
   final String? error;
 
+  /// Whether this store installed the app.
+  final bool installer;
+
   bool get hasReferrer => referrer != null && referrer!.trim().isNotEmpty;
 
   factory StoreReferrer.fromMap(String store, Map<dynamic, dynamic> m) {
@@ -344,6 +348,7 @@ class StoreReferrer {
       attempts: (m['attempts'] as num?)?.toInt() ?? 0,
       waitMs: (m['waitMs'] as num?)?.toInt() ?? 0,
       error: IdentifierChannel._str(m['error']),
+      installer: IdentifierChannel._bool(m['installer']) ?? false,
     );
   }
 }
