@@ -251,6 +251,15 @@ class Harness {
   Future<void> settle() =>
       Future<void>.delayed(const Duration(milliseconds: 300));
 
+  /// Wait for [done], at most 10 seconds: a slow machine can need longer
+  /// than any fixed pause. The test's own expectations say what went wrong.
+  Future<void> until(bool Function() done) async {
+    final waited = Stopwatch()..start();
+    while (!done() && waited.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
   /// Deliver [url] as the native paste control (UIPasteControl) does.
   Future<void> paste(String url) async {
     final done = Completer<ByteData?>();
@@ -1850,7 +1859,7 @@ void main() {
         return null;
       };
       final init = FlutterAdto().initialize(config);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await h.until(() => h.paths.contains('POST /api/v1/app-installs'));
       expect(h.paths, contains('POST /api/v1/app-installs'));
       await FlutterAdto().trackEvent('before_opt_out');
       final flushing = FlutterAdto().flush();
@@ -2919,11 +2928,22 @@ void main() {
     const playFailed = {'status': 'error'};
 
     /// Relaunch [times] times and return every claim those launches sent.
-    Future<List<Map<String, dynamic>>> claimsOver(int times) async {
+    /// Each launch gets the time to make its read, up to [reads] in all: it
+    /// is counted on disk first, and a slow disk outlasts the pause.
+    Future<List<Map<String, dynamic>>> claimsOver(
+      int times, {
+      int reads = 0,
+    }) async {
       final all = <Map<String, dynamic>>[];
       for (var i = 0; i < times; i++) {
+        final before = h.installReferrerReads;
         await h.relaunch();
         await launch();
+        await h.until(
+          () =>
+              h.installReferrerReads > before ||
+              h.installReferrerReads >= reads,
+        );
         all.addAll(claims());
       }
       return all;
@@ -2961,11 +2981,7 @@ void main() {
       h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
       await launch();
       expect(installs().single['install_referrer'], ad);
-      for (var i = 0; i < 7; i++) {
-        await h.relaunch();
-        await launch();
-        expect(claims(), isEmpty);
-      }
+      expect(await claimsOver(7, reads: 6), isEmpty);
       expect(h.installReferrerReads, 6);
     });
 
@@ -3009,7 +3025,7 @@ void main() {
       expect(installs().single, isNot(contains('install_referrer')));
 
       h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
-      final late = await claimsOver(6);
+      final late = await claimsOver(6, reads: 6);
       expect(late.single['install_referrer'], ad);
       expect(late.single['referrer_store'], 'google_play');
       expect(late.single['referrer_status'], 'error');
