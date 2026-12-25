@@ -180,6 +180,23 @@ class ReflectiveReferrerReaderTest {
         }
     }
 
+    @Test
+    fun aLibraryCallThatThrowsReportsTheRealCause() {
+        // Xiaomi's store is called from getInstallReferrer(), which the
+        // reader reaches by reflection: the wrapper exception says nothing.
+        installGetApps(
+            object : IGetAppsReferrerService.Stub() {
+                override fun referrerBundle(request: Bundle?): Bundle = throw SecurityException("not for you")
+            },
+        )
+
+        val entry = read(XIAOMI_SPEC)
+
+        assertEquals("$entry", ReferrerStatus.ERROR, entry["status"])
+        assertEquals("SecurityException: not for you", entry["error"])
+        assertNothingLeftBound()
+    }
+
     private fun assertNothingLeftBound() {
         val bound: List<ServiceConnection> = shadowOf(RuntimeEnvironment.getApplication()).boundServiceConnections
         assertTrue("still bound: $bound", bound.isEmpty())

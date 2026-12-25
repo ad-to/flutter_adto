@@ -15,6 +15,7 @@ import android.os.SystemClock
 import com.android.installreferrer.api.InstallReferrerClient
 import com.android.installreferrer.api.InstallReferrerClient.InstallReferrerResponse
 import com.android.installreferrer.api.InstallReferrerStateListener
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -134,7 +135,11 @@ private fun statusEntry(status: String, error: String? = null): MutableMap<Strin
     return entry
 }
 
-private fun describe(t: Throwable): String = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
+/** What [t] was; for a library method called by reflection, what the method threw. */
+private fun describe(t: Throwable): String {
+    val cause = (t as? InvocationTargetException)?.targetException ?: t
+    return "${cause.javaClass.simpleName}: ${cause.message ?: ""}".trim()
+}
 
 /** One store's reader. [read] runs on a pool thread and never throws. */
 internal abstract class ReferrerReader(protected val context: Context) {
