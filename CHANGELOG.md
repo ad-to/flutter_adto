@@ -5,6 +5,13 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
+  that Samsung's library does not have, so it read `not_available` in every app.
+
 ## [1.5.1] - 2026-12-24
 
 ### Added

@@ -129,4 +129,8 @@ dependencies {
     // ships through those stores adds the library itself and everyone else
     // builds without it (Branch's compileOnly posture without the compile
     // dependency).
+
+    // The tests run the two readers against the real libraries.
+    testImplementation 'store.galaxy.samsung.installreferrer:samsung_galaxystore_install_referrer:4.0.0'
+    testImplementation 'com.miui.referrer:homereferrer:1.0.0.7'
 }

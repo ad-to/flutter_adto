@@ -406,9 +406,9 @@ internal class ReflectiveClientSpec(
 
 internal val SAMSUNG_SPEC = ReflectiveClientSpec(
     store = ReferrerStores.SAMSUNG,
-    clientClass = "com.sec.android.app.samsungapps.installreferrer.api.InstallReferrerClient",
-    listenerClass = "com.sec.android.app.samsungapps.installreferrer.api.InstallReferrerStateListener",
-    responseClass = "com.sec.android.app.samsungapps.installreferrer.api.InstallReferrerClient\$InstallReferrerResponse",
+    clientClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerClient",
+    listenerClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerStateListener",
+    responseClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerClient\$InstallReferrerResponse",
     setupFinishedMethod = "onInstallReferrerSetupFinished",
     disconnectedMethod = "onInstallReferrerServiceDisconnected",
     timeoutMs = 2000L, // Adjust: Samsung read capped at 2 s
