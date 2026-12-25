@@ -9,6 +9,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A tap could go unclaimed when the answer to the first registration was lost.** The server
+  answers a later try with its first verdict and does not read what came with that try. A store
+  referrer or a copied link that only the later try had is now claimed after it.
+- **On an account with several apps, `createLink` and `createReferralLink` made the link for the
+  oldest one.** Both now send `package_name` and `platform`, so a new link belongs to the app that
+  made it. `appId` still wins.
+- **`diagnostics()` said that a link host the user had chosen by hand opens the browser.** On
+  Android its links open the app, on that phone only, unless opening supported links is turned
+  off for the app, and the warning now says so.
 - **An opt-out that could not be saved kept the queued events**, which the next start sent.
   `setEnabled(false)` now clears them even when it throws because the choice could not be saved,
   and the next start forgets the customer, so the same `identify` is sent again.
