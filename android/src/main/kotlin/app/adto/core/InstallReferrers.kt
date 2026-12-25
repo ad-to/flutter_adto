@@ -1,22 +1,32 @@
 package app.adto.core
 
+import android.annotation.TargetApi
+import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.os.SystemClock
 import com.android.installreferrer.api.InstallReferrerClient
 import com.android.installreferrer.api.InstallReferrerClient.InstallReferrerResponse
 import com.android.installreferrer.api.InstallReferrerStateListener
 import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Install-referrer readers for every store the SDK knows, run in
@@ -50,7 +60,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * each attempt watchdog-bounded so a service that never calls back cannot
  * hang the read); Huawei and Vivo are plain ContentProvider / resolver
  * calls that need no SDK; Samsung and Xiaomi are reached by reflection so the
- * host app decides whether to ship those libraries.
+ * host app decides whether to ship those libraries, and get a context that
+ * keeps what they throw away from the app ([GuardedBindingContext]).
  */
 internal object ReferrerStores {
     const val GOOGLE_PLAY = "google_play"
@@ -425,6 +436,68 @@ internal val XIAOMI_SPEC = ReflectiveClientSpec(
 )
 
 /**
+ * The context a store library gets. Samsung's library calls Galaxy Store from
+ * its service callback and catches only RemoteException, so anything else
+ * the store answers with (a SecurityException, say) is thrown on the main
+ * thread and takes the app down. The callbacks of a service bound through
+ * this context run inside a try/catch that hands what they throw to
+ * [onFailure], and off the main thread, because that call blocks until the
+ * store returns.
+ *
+ * The libraries keep [getApplicationContext] and use the three-argument
+ * [bindService], so those are the ones that lead here.
+ */
+private class GuardedBindingContext(
+    base: Context,
+    private val onFailure: (Throwable) -> Unit,
+) : ContextWrapper(base.applicationContext ?: base) {
+    private val guards = ConcurrentHashMap<ServiceConnection, Guard>()
+
+    // One thread, so the callbacks keep their order; it ends when idle.
+    private val callbacks = ThreadPoolExecutor(
+        1, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(), AdtoDevice.DaemonThreadFactory(),
+    ).apply { allowCoreThreadTimeOut(true) }
+
+    override fun getApplicationContext(): Context = this
+
+    override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean =
+        super.bindService(service, guards.getOrPut(conn) { Guard(conn) }, flags)
+
+    override fun unbindService(conn: ServiceConnection) {
+        val guard = guards.remove(conn)
+        guard?.ended = true
+        super.unbindService(guard ?: conn)
+    }
+
+    private inner class Guard(private val target: ServiceConnection) : ServiceConnection {
+        @Volatile
+        var ended = false
+
+        override fun onServiceConnected(name: ComponentName, service: IBinder) =
+            deliver { target.onServiceConnected(name, service) }
+
+        override fun onServiceDisconnected(name: ComponentName) = deliver { target.onServiceDisconnected(name) }
+
+        @TargetApi(26)
+        override fun onBindingDied(name: ComponentName) = deliver { target.onBindingDied(name) }
+
+        @TargetApi(28)
+        override fun onNullBinding(name: ComponentName) = deliver { target.onNullBinding(name) }
+
+        private fun deliver(callback: () -> Unit) {
+            callbacks.execute {
+                if (ended) return@execute // unbound meanwhile: nobody is waiting
+                try {
+                    callback()
+                } catch (t: Throwable) {
+                    onFailure(t)
+                }
+            }
+        }
+    }
+}
+
+/**
  * One attempt against a Play-shaped client via reflection: newBuilder(context)
  * → build() → startConnection(listener proxy) → getInstallReferrer() →
  * endConnection(). Response codes mirror Play's (OK 0, SERVICE_DISCONNECTED
@@ -440,12 +513,17 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
         val codes = responseCodes()
         attempts.set(1)
 
-        val builder = newBuilder(clientCls)
+        val latch = CountDownLatch(1)
+        val code = AtomicInteger(NO_CALLBACK)
+        val failure = AtomicReference<Throwable>()
+        val guarded = GuardedBindingContext(context) {
+            failure.compareAndSet(null, it)
+            latch.countDown()
+        }
+        val builder = newBuilder(clientCls, guarded)
         val client = builder.javaClass.getMethod("build").invoke(builder)
             ?: return statusEntry(ReferrerStatus.ERROR, "build() returned null")
 
-        val latch = CountDownLatch(1)
-        val code = AtomicInteger(NO_CALLBACK)
         val listener = Proxy.newProxyInstance(listenerCls.classLoader, arrayOf(listenerCls)) { proxy, method, args ->
             when (method.name) {
                 spec.setupFinishedMethod -> {
@@ -469,7 +547,11 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
             if (!latch.await(spec.timeoutMs, TimeUnit.MILLISECONDS)) {
                 return statusEntry(ReferrerStatus.TIMEOUT, "no callback within ${spec.timeoutMs} ms")
             }
-            return when (val c = code.get()) {
+            val c = code.get()
+            if (c == NO_CALLBACK) {
+                failure.get()?.let { return statusEntry(ReferrerStatus.ERROR, describe(it)) }
+            }
+            return when (c) {
                 codes.ok -> {
                     val details = clientCls.getMethod("getInstallReferrer").invoke(client)
                         ?: return statusEntry(ReferrerStatus.ORGANIC)
@@ -496,7 +578,7 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
     }
 
     /** `Client.newBuilder(context)` — a Java static, or a Kotlin companion function. */
-    private fun newBuilder(clientCls: Class<*>): Any {
+    private fun newBuilder(clientCls: Class<*>, context: Context): Any {
         try {
             val m = clientCls.getMethod("newBuilder", Context::class.java)
             if (java.lang.reflect.Modifier.isStatic(m.modifiers)) return m.invoke(null, context)!!

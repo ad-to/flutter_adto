@@ -2,7 +2,9 @@ package app.adto.core
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.ServiceInfo
@@ -12,8 +14,13 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
 import com.miui.referrer.IGetAppsReferrerService
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,10 +46,7 @@ class ReflectiveReferrerReaderTest {
 
     @Test
     fun readsTheReferrerThroughSamsungsLibrary() {
-        installStore(
-            "com.sec.android.app.samsungapps",
-            "com.sec.android.app.samsungapps.InstallReferrerAgent",
-            "com.sec.android.app.samsungapps.api.InstallReferrerAgent",
+        installGalaxyStore(
             galaxyStore(
                 Bundle().apply {
                     putString("install_referrer", "adto_click=s")
@@ -54,6 +58,7 @@ class ReflectiveReferrerReaderTest {
 
         val entry = read(SAMSUNG_SPEC)
 
+        assertNothingLeftBound()
         assertEquals("$entry", ReferrerStatus.OK, entry["status"])
         assertEquals("adto_click=s", entry["referrer"])
         assertEquals(1_700_000_000_000L, entry["clickTs"])
@@ -70,10 +75,7 @@ class ReflectiveReferrerReaderTest {
             putLong("install_begin_timestamp_server_seconds", 1_700_000_061L)
             putString("install_version", "1.2.3")
         }
-        installStore(
-            "com.xiaomi.mipicks",
-            "com.miui.referrer.GetAppsReferrerInfoService",
-            "com.miui.referrer.BIND_GET_INSTALL_REFERRER_SERVICE",
+        installGetApps(
             object : IGetAppsReferrerService.Stub() {
                 override fun referrerBundle(request: Bundle?): Bundle = answer
             },
@@ -81,6 +83,7 @@ class ReflectiveReferrerReaderTest {
 
         val entry = read(XIAOMI_SPEC)
 
+        assertNothingLeftBound()
         assertEquals("$entry", ReferrerStatus.OK, entry["status"])
         assertEquals("adto_click=x", entry["referrer"])
         assertEquals(1_700_000_000_000L, entry["clickTs"])
@@ -108,6 +111,107 @@ class ReflectiveReferrerReaderTest {
             for (name in listOf("OK", "SERVICE_DISCONNECTED", "SERVICE_UNAVAILABLE", "FEATURE_NOT_SUPPORTED", "DEVELOPER_ERROR")) {
                 codes.getField(name)
             }
+        }
+    }
+
+    @Test
+    fun aGalaxyStoreThatRefusesTheCallIsAnErrorNotACrash() {
+        // Samsung's library makes this call from its connection callback and
+        // only expects a RemoteException: anything else used to be thrown on
+        // the main thread and took the app down.
+        installGalaxyStore(refusingGalaxyStore())
+
+        val entry = read(SAMSUNG_SPEC)
+
+        assertEquals("$entry", ReferrerStatus.ERROR, entry["status"])
+        assertEquals("SecurityException: not for you", entry["error"])
+        assertNothingLeftBound()
+    }
+
+    @Test
+    fun aSlowGalaxyStoreDoesNotHoldTheMainThread() {
+        var calledOnMain: Boolean? = null
+        val answer = galaxyStore(Bundle().apply { putString("install_referrer", "adto_click=s") })
+        installGalaxyStore(
+            object : Binder() {
+                override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                    calledOnMain = Looper.getMainLooper().isCurrentThread
+                    return answer.transact(code, data, reply, flags)
+                }
+            },
+        )
+
+        val entry = read(SAMSUNG_SPEC)
+
+        assertEquals("$entry", ReferrerStatus.OK, entry["status"])
+        assertEquals("the call blocks until the store returns", false, calledOnMain)
+    }
+
+    @Test
+    fun aTimeoutWhileSamsungsLibraryIsConnectingNeitherThrowsNorLeaks() {
+        installGalaxyStore(galaxyStore(Bundle()))
+        // The library asks for the package name between taking the service
+        // and calling it: hold it there until the reader has given up and
+        // ended the connection, which clears the service under its feet.
+        val gaveUp = CountDownLatch(1)
+        var connecting: Thread? = null
+        val app = context
+        val held = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getPackageName(): String {
+                connecting = Thread.currentThread()
+                gaveUp.await(5, TimeUnit.SECONDS)
+                return super.getPackageName()
+            }
+        }
+        var uncaught: Throwable? = null
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, t -> uncaught = t }
+        try {
+            val entry = read(SAMSUNG_SPEC.withTimeout(200), held, gaveUp::countDown)
+            connecting!!.takeIf { it != Thread.currentThread() }?.join(5000)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("$entry", ReferrerStatus.TIMEOUT, entry["status"])
+            assertNull(uncaught)
+            assertNothingLeftBound()
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+        }
+    }
+
+    private fun assertNothingLeftBound() {
+        val bound: List<ServiceConnection> = shadowOf(RuntimeEnvironment.getApplication()).boundServiceConnections
+        assertTrue("still bound: $bound", bound.isEmpty())
+        assertFalse(
+            "nothing was ever unbound",
+            shadowOf(RuntimeEnvironment.getApplication()).unboundServiceConnections.isEmpty(),
+        )
+    }
+
+    private fun ReflectiveClientSpec.withTimeout(ms: Long) = ReflectiveClientSpec(
+        store, clientClass, listenerClass, responseClass, setupFinishedMethod, disconnectedMethod, ms,
+    )
+
+    private fun installGalaxyStore(service: IBinder) = installStore(
+        "com.sec.android.app.samsungapps",
+        "com.sec.android.app.samsungapps.InstallReferrerAgent",
+        "com.sec.android.app.samsungapps.api.InstallReferrerAgent",
+        service,
+    )
+
+    private fun installGetApps(service: IBinder) = installStore(
+        "com.xiaomi.mipicks",
+        "com.miui.referrer.GetAppsReferrerInfoService",
+        "com.miui.referrer.BIND_GET_INSTALL_REFERRER_SERVICE",
+        service,
+    )
+
+    /** A Galaxy Store that answers the call with a SecurityException. */
+    private fun refusingGalaxyStore(): IBinder = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            reply!!.writeException(SecurityException("not for you"))
+            return true
         }
     }
 
@@ -170,10 +274,20 @@ class ReflectiveReferrerReaderTest {
      * The reader blocks its thread and the library connects on the main
      * thread, which is this one: read elsewhere and run the main looper.
      */
-    private fun read(spec: ReflectiveClientSpec): Map<String, Any> {
+    private fun read(
+        spec: ReflectiveClientSpec,
+        from: Context = context,
+        onDone: () -> Unit = {},
+    ): Map<String, Any> {
         val pool = Executors.newSingleThreadExecutor()
         try {
-            val entry = pool.submit<Map<String, Any>> { ReflectiveReferrerReader(context, spec).read() }
+            val entry = pool.submit<Map<String, Any>> {
+                try {
+                    ReflectiveReferrerReader(from, spec).read()
+                } finally {
+                    onDone()
+                }
+            }
             while (!entry.isDone) {
                 shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(10)
