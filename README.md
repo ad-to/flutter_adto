@@ -343,9 +343,15 @@ In debug builds, also add `t-<username>.adto.app` to the associated domains and 
 
 To test a fresh install:
 
-1. Delete the app (iOS), or run `adb shell pm clear <package>` (Android).
+1. Delete the app from the phone. On Android, `adb shell pm clear <package>` is not enough:
+   Google Play keeps the original install's referrer until the app is installed again.
 2. Tap one of your AdTo links.
-3. Install and open the app. `onAppInstalled` fires.
+3. Install the app again and open it. `onAppInstalled` fires.
+
+On a phone that had the app before, AdTo normally counts this as a reinstall (`isReinstall`),
+which can still match the link. For an Android phone to count as new,
+[erase it in the dashboard](https://docs.adto.app/dashboard/installs/) before you install again.
+An iPhone remembers the app in its Keychain, so use one that never had it.
 
 You get `matched: true` only when an exact signal reaches the app. On Android, that is the
 app installed from Google Play through the link (an app that was not installed through the
@@ -359,7 +365,7 @@ what is wrong:
 ```dart
 final report = await adto.diagnostics();
 for (final warning in report.warnings) print(warning);
-// e.g. "Android App Links: go.acme.com is none, not verified, so links open the browser."
+// e.g. "Android App Links: go.acme.com is not verified, so its links open the browser."
 ```
 
 It compares the bundle ID or package, the iOS URL scheme, App Links verification per host (Android

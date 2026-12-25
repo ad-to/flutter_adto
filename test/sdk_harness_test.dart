@@ -65,6 +65,9 @@ class Harness {
   int installReferrerReads = 0;
   Completer<void>? installReferrersHold;
 
+  /// What the native getDomainVerification answers (null: below Android 12).
+  Map<String, String>? domainVerification;
+
   /// When set, getDeviceId answers only once this completes (a read that
   /// hangs).
   Completer<String?>? deviceIdHold;
@@ -126,6 +129,8 @@ class Harness {
           return launchedFromHistory ? {'fromHistory': true} : null;
         case 'getDeviceId':
           return deviceIdHold != null ? deviceIdHold!.future : deviceId;
+        case 'getDomainVerification':
+          return domainVerification;
         case 'getInstallReferrers':
           installReferrerReads++;
           await installReferrersHold?.future;
@@ -2258,6 +2263,126 @@ void main() {
     );
   });
 
+  group('a link made in the app belongs to that app', () {
+    setUp(() {
+      final link = File('test/fixtures/wire/link.json').readAsStringSync();
+      h.answer = (r) async {
+        final path = r.url.path;
+        if (path != '/api/v1/links' && path != '/api/v1/referral-links') {
+          return null;
+        }
+        return http.Response(
+          link,
+          201,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+      addTearDown(() {
+        FlutterAdtoImpl.debugIsAndroid = null;
+        FlutterAdtoImpl.debugIsIOS = null;
+      });
+    });
+
+    Map<String, dynamic> sent(String path) =>
+        jsonDecode(h.requests.lastWhere((r) => r.url.path == path).body)
+            as Map<String, dynamic>;
+
+    for (final platform in ['android', 'ios']) {
+      test(
+        'createLink and createReferralLink name the app on $platform',
+        () async {
+          FlutterAdtoImpl.debugIsAndroid = platform == 'android';
+          FlutterAdtoImpl.debugIsIOS = platform == 'ios';
+          await FlutterAdto().initialize(config);
+          await FlutterAdto().createLink(slug: 'spring');
+          expect(sent('/api/v1/links'), {
+            'slug': 'spring',
+            'package_name': 'app.adto.harness',
+            'platform': platform,
+          });
+          await FlutterAdto().createReferralLink(
+            customerId: 'alice',
+            campaign: 'friends',
+          );
+          expect(sent('/api/v1/referral-links'), {
+            'customer_id': 'alice',
+            'campaign': 'friends',
+            'package_name': 'app.adto.harness',
+            'platform': platform,
+          });
+          // An app id of the caller's own goes beside them; the server
+          // takes it first.
+          await FlutterAdto().createLink(slug: 'summer', appId: 'app_2');
+          expect(sent('/api/v1/links'), {
+            'slug': 'summer',
+            'app_id': 'app_2',
+            'package_name': 'app.adto.harness',
+            'platform': platform,
+          });
+        },
+      );
+    }
+
+    test(
+      'an app name the server would refuse the link for is left out',
+      () async {
+        FlutterAdtoImpl.debugIsAndroid = true;
+        PackageInfo.setMockInitialValues(
+          appName: 'Harness',
+          packageName: 'a' * 256,
+          version: '1.0.0',
+          buildNumber: '1',
+          buildSignature: '',
+        );
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().createLink(slug: 'spring');
+        expect(sent('/api/v1/links'), {'slug': 'spring'});
+      },
+    );
+  });
+
+  group('diagnostics on Android says where an unverified link host opens', () {
+    Future<List<String>> warnings(Map<String, String> states) async {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
+      h.responses['/api/v1/sdk-config'] =
+          File('test/fixtures/wire/sdk-config.json').readAsStringSync();
+      h.domainVerification = states;
+      await FlutterAdto().initialize(config);
+      final report = await FlutterAdto().diagnostics();
+      return [
+        for (final w in report.warnings)
+          if (w.startsWith('Android App Links')) w,
+      ];
+    }
+
+    test('a host the user chose by hand opens the app on this phone', () async {
+      expect(
+        await warnings({
+          'go.acme.app': 'selected',
+          'acme.adto.app': 'verified',
+        }),
+        [
+          'Android App Links: go.acme.app is not verified. Its links open this '
+              'app on this phone only because the user chose that in the '
+              "phone's settings.",
+        ],
+      );
+    });
+
+    test(
+      'a host nobody chose opens the browser, and an undeclared one is named',
+      () async {
+        expect(await warnings({'go.acme.app': 'none'}), [
+          'Android App Links: go.acme.app is not verified, so its links open '
+              'the browser.',
+          'Android App Links: acme.adto.app is not declared in the manifest '
+              'intent filter.',
+        ]);
+      },
+    );
+  });
+
   test('createReferralLink accepts the existing link (200)', () async {
     h.responses['/api/v1/referral-links'] =
         File('test/fixtures/wire/link.json').readAsStringSync();
@@ -2538,6 +2663,56 @@ void main() {
       expect(body['reduce_motion'], isTrue);
     });
   });
+
+  for (final replayed in [true, false]) {
+    test(
+      replayed
+          ? 'a copied link on a registration the server replayed is claimed, '
+              'and cleared once credited'
+          : 'a copied link the server read with the registration is not '
+              'claimed again',
+      () async {
+        const link = 'https://demo.adto.app/invite?adto_click=c1';
+        FlutterAdtoImpl.debugIsIOS = true;
+        addTearDown(() => FlutterAdtoImpl.debugIsIOS = null);
+        h.pasteboardChangeCount = 7;
+        h.pasteboardUrl = link;
+        // Else it keeps hearing the paste control after the test.
+        addTearDown(() => FlutterAdto().dispose());
+        h.answer = (r) async {
+          final claim = r.url.path.endsWith('/claim');
+          if (!claim && r.url.path != '/api/v1/app-installs') return null;
+          final verdict =
+              jsonDecode(
+                    File(
+                      'test/fixtures/wire/install-verdict-'
+                      '${claim ? 'matched' : 'organic'}.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              ...verdict,
+              if (claim) 'claim': 'upgraded' else 'replayed': replayed,
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        };
+        await FlutterAdto().initialize(config);
+        await h.settle();
+        final claims = [
+          for (final r in h.requests)
+            if (r.url.path.endsWith('/claim'))
+              jsonDecode(r.body) as Map<String, dynamic>,
+        ];
+        expect(claims, [
+          if (replayed) {'claim_source': 'clipboard', 'clipboard_url': link},
+        ]);
+        expect(h.pasteboardClears, replayed ? 1 : 0);
+      },
+    );
+  }
 
   group('each pasteboard read keeps its own mark', () {
     const link = 'https://demo.adto.app/invite?adto_click=c1';
@@ -3106,6 +3281,86 @@ void main() {
         await launch();
         expect(installs().single['install_referrer'], ad);
         expect((await claimsOver(3)).single['install_referrer'], ad);
+      },
+    );
+
+    /// The server has the install from a try whose answer was lost: it
+    /// answers that verdict again, without reading this request.
+    void replayInstalls({
+      Future<http.Response?> Function(http.Request)? first,
+    }) {
+      final server = h.answer!;
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/app-installs') {
+          return await first?.call(r) ?? await server(r);
+        }
+        final verdict =
+            jsonDecode(
+                  File(
+                    'test/fixtures/wire/install-verdict-organic.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({...verdict, 'replayed': true}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+    }
+
+    test(
+      'a click read only after the first answer was lost is claimed at once, '
+      'once',
+      () async {
+        final server = h.answer!;
+        h.answer = (r) async {
+          if (r.url.path == '/api/v1/app-installs') {
+            throw const SocketException('the answer never came');
+          }
+          return server(r);
+        };
+        h.installReferrers = {'google_play': playFailed};
+        await launch();
+        expect(installs().first, isNot(contains('install_referrer')));
+
+        h.answer = server;
+        replayInstalls();
+        h.installReferrers = {
+          'google_play': {'status': 'ok', 'referrer': click},
+        };
+        await h.relaunch();
+        await launch();
+        expect(installs().single['install_referrer'], click);
+        expect(claims().single['install_referrer'], click);
+        expect(claims().single['referrer_status'], 'ok');
+        expect(FlutterAdto().currentAppInstall?.matched, isTrue);
+
+        expect(await claimsOver(2), isEmpty);
+      },
+    );
+
+    test(
+      'a claim for a replayed registration that fails on the network is sent '
+      'by the next launch',
+      () async {
+        var offline = true;
+        replayInstalls(
+          first: (r) async {
+            if (offline && r.url.path.endsWith('/claim')) {
+              throw http.ClientException('offline', r.url);
+            }
+            return null;
+          },
+        );
+        h.installReferrers = {
+          'google_play': {'status': 'ok', 'referrer': click},
+        };
+        await launch();
+        expect(claims().single['install_referrer'], click);
+
+        offline = false;
+        expect((await claimsOver(3)).single['install_referrer'], click);
       },
     );
 

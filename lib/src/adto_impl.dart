@@ -1028,6 +1028,26 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (creative != null) 'creative': creative,
   };
 
+  /// The app that makes a link: with it the server gives a new link to this
+  /// app. Without it, an account with several apps gets the link for its
+  /// oldest one. An `app_id` in the request wins. Empty when the app's name
+  /// can't be read in time.
+  Future<Map<String, String>> _callerApp() async {
+    final platform =
+        _isAndroid
+            ? 'android'
+            : _isIOS
+            ? 'ios'
+            : null;
+    if (platform == null) return const {};
+    final package = (await _guard(_getAppInfo))?.packageName;
+    // The server refuses the whole link for a longer one.
+    if (package == null || package.isEmpty || package.length > 255) {
+      return const {};
+    }
+    return {'package_name': package, 'platform': platform};
+  }
+
   @override
   Future<AdtoLink> createLink({
     required String slug,
@@ -1074,6 +1094,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
           adgroup: adgroup,
           creative: creative,
         ),
+        ...await _callerApp(),
       },
       expect: 201,
       failure: 'Failed to create link',
@@ -1151,7 +1172,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     try {
       package = (await _getAppInfo()).packageName;
     } catch (_) {}
-    if (Platform.isIOS) {
+    if (_isIOS) {
       if (package != null &&
           server.iosBundleId != null &&
           server.iosBundleId != package) {
@@ -1172,7 +1193,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
           );
         }
       }
-    } else if (Platform.isAndroid) {
+    } else if (_isAndroid) {
       if (package != null &&
           server.androidPackage != null &&
           server.androidPackage != package) {
@@ -1186,13 +1207,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (states != null) {
         for (final host in server.linkHosts) {
           final state = states[host];
-          if (state != 'verified') {
-            warnings.add(
-              state == null
-                  ? 'Android App Links: $host is not declared in the manifest intent filter.'
-                  : 'Android App Links: $host is $state, not verified, so links open the browser.',
-            );
-          }
+          final problem = switch (state) {
+            'verified' => null,
+            null => '$host is not declared in the manifest intent filter.',
+            'selected' =>
+              "$host is not verified. Its links open this app on this phone only because the user chose that in the phone's settings.",
+            _ => '$host is not verified, so its links open the browser.',
+          };
+          if (problem != null) warnings.add('Android App Links: $problem');
         }
       }
     }
@@ -1213,6 +1235,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       body: {
         'customer_id': customerId,
         if (campaign != null) 'campaign': campaign,
+        ...await _callerApp(),
       },
       expect: 201,
       orStatus: 200,
@@ -1881,14 +1904,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
         unawaited(_sdkState.setInstallId(response.installId));
         _registeredThisProcess = true;
 
+        // A replayed verdict is the first try's: the server did not read
+        // this one's referrer, which may be the first to name the tap.
+        final referrerUnseen =
+            response.replayed && outcome.referrer.hasReferrer;
+
         // The sentinel records whether the referrer question is settled; a
         // non-definitive read is re-asked on later launches (Adjust).
         await _installState.markTracked(
           installId: response.installId,
-          referrerClaimed: outcome.referrer.isDefinitive,
+          referrerClaimed: outcome.referrer.isDefinitive && !referrerUnseen,
           referrerStatus: outcome.referrer.status,
-          // A replayed verdict is the first try's: the server did not read
-          // this one's referrer.
           referrerSent: outcome.referrer.hasReferrer && !response.replayed,
         );
 
@@ -1899,6 +1925,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
         );
 
         if (!_canSend(generation)) return const _InstallRun.settled();
+        // What a replayed registration carried and the server has not read
+        // is claimed now. A referrer that is not final waits for the next
+        // launch, which asks the stores again.
+        if (referrerUnseen && outcome.referrer.isDefinitive) {
+          unawaited(_claimReferrer(outcome.referrer, generation));
+        }
+        if (sent != null &&
+            response.replayed &&
+            response.matchSource != 'clipboard') {
+          unawaited(_claimClipboard(sent, source: 'clipboard'));
+        }
         // Signals that were still in flight when the POST left: the native
         // referrer retry, the pasteboard alert the user answered late, the
         // paste-control URL that beat the install id.

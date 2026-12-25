@@ -52,16 +52,16 @@ import java.util.concurrent.atomic.AtomicReference
  *   permission_error      the store refused the read (terminal)
  *   developer_error       the store rejected the call after every retry
  *   service_unavailable   no connection after every retry — retry on a later
- *                         launch (Adjust re-reads every session)
+ *                         launch
  *   timeout               still running when the overall deadline passed
  *   not_available         the store / its library / its provider is absent
  *                         on this device (terminal)
  *   error                 anything else, with `error` text
  *
- * Mechanics follow the native SDKs: Play gets Adjust's policy (three
- * attempts three seconds apart, retrying only the transient response codes,
- * each attempt watchdog-bounded so a service that never calls back cannot
- * hang the read); Huawei and Vivo are plain ContentProvider / resolver
+ * Mechanics follow the native SDKs: Play gets three attempts three seconds
+ * apart, retrying only the transient response codes, each attempt
+ * watchdog-bounded so a service that never calls back cannot hang the read;
+ * Huawei and Vivo are plain ContentProvider / resolver
  * calls that need no SDK; Samsung and Xiaomi are reached by reflection so the
  * host app decides whether to ship those libraries, and get a context that
  * keeps what they throw away from the app ([GuardedBindingContext]).
@@ -87,7 +87,7 @@ internal object ReferrerStatus {
     const val NOT_AVAILABLE = "not_available"
 }
 
-/** Play's marker for an install with no campaign referrer (Branch rule). */
+/** Play's marker for an install with no campaign referrer. */
 private const val PLAY_ORGANIC_REFERRER = "utm_source=google-play&utm_medium=organic"
 
 /**
@@ -198,8 +198,7 @@ private sealed class Attempt {
 }
 
 /**
- * Google Play (com.android.installreferrer 2.2), Adjust's retry policy:
- * `MAX_INSTALL_REFERRER_RETRIES` + 1 attempts, `retryWaitTime` 3 s apart.
+ * Google Play (com.android.installreferrer 2.2): three attempts, 3 s apart.
  * The client factory and the two delays are parameters only so the JVM tests
  * (src/test) can drive a fake client without waiting seconds.
  */
@@ -317,15 +316,15 @@ internal class PlayReferrerReader(
 
     internal companion object {
         const val PLAY_STORE_PACKAGE = "com.android.vending"
-        const val MAX_ATTEMPTS = 3 // Adjust: MAX_INSTALL_REFERRER_RETRIES (2) + the first try
-        const val RETRY_DELAY_MS = 3000L // Adjust: retryWaitTime
+        const val MAX_ATTEMPTS = 3 // the first try and two retries
+        const val RETRY_DELAY_MS = 3000L // the wait between two attempts
         const val ATTEMPT_WATCHDOG_MS = 5000L
         const val NO_CALLBACK = Int.MIN_VALUE
     }
 }
 
 /**
- * Huawei AppGallery — the ContentProvider Adjust reads (HuaweiReferrerClient):
+ * Huawei AppGallery — its referrer ContentProvider:
  * `content://com.huawei.appmarket.commondata/item/5` with the package name as
  * the selection argument; column 0 is the Huawei Ads referrer, 1/2 the click
  * and install timestamps, 4 the AppGallery track id. Which column carries a
@@ -376,8 +375,8 @@ internal class HuaweiReferrerReader(context: Context) : ReferrerReader(context) 
 }
 
 /**
- * Vivo app store — `ContentResolver.call` on the referrer provider (Adjust
- * VivoReferrerClient): `read_referrer` answers a Bundle with
+ * Vivo app store — `ContentResolver.call` on the referrer provider:
+ * `read_referrer` answers a Bundle with
  * install_referrer, referrer_click_timestamp_seconds,
  * download_begin_timestamp_seconds and install_version.
  */
@@ -409,8 +408,8 @@ internal class VivoReferrerReader(context: Context) : ReferrerReader(context) {
  * Shape of a Play-style client reached by reflection (Samsung Galaxy Store,
  * Xiaomi GetApps). The libraries are NOT compile dependencies: the host app
  * adds them when it ships through those stores, and the reader reports
- * `not_available` when the classes are missing (Branch's try/catch on
- * NoClassDefFoundError, done up front).
+ * `not_available` when the classes are missing (checked up front, so no
+ * NoClassDefFoundError has to be caught).
  */
 internal class ReflectiveClientSpec(
     val store: String,
@@ -429,7 +428,7 @@ internal val SAMSUNG_SPEC = ReflectiveClientSpec(
     responseClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerClient\$InstallReferrerResponse",
     setupFinishedMethod = "onInstallReferrerSetupFinished",
     disconnectedMethod = "onInstallReferrerServiceDisconnected",
-    timeoutMs = 2000L, // Adjust: Samsung read capped at 2 s
+    timeoutMs = 2000L, // the Samsung read is capped at 2 s
 )
 
 internal val XIAOMI_SPEC = ReflectiveClientSpec(
@@ -439,7 +438,7 @@ internal val XIAOMI_SPEC = ReflectiveClientSpec(
     responseClass = "com.miui.referrer.annotation.GetAppsReferrerResponse",
     setupFinishedMethod = "onGetAppsReferrerSetupFinished",
     disconnectedMethod = "onGetAppsServiceDisconnected",
-    timeoutMs = 3000L, // Adjust: Xiaomi read capped at 3 s
+    timeoutMs = 3000L, // the Xiaomi read is capped at 3 s
 )
 
 /**
