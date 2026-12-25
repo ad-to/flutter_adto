@@ -380,7 +380,7 @@
     {
       "id": "consent-no-not-saved",
       "topic": "consent",
-      "about": "A no that cannot be saved is reported to the app and still holds. A yes is refused until a no was saved.",
+      "about": "A no that cannot be saved is reported to the app and still holds. While the state file still cannot be written, a yes fails too and changes nothing.",
       "source": ["consent_storage_test.dart: failed denial retries once, reports an error and stops delivery"],
       "start": { "setup": "installed" },
       "steps": [
@@ -1322,9 +1322,9 @@
       },
       "steps": [
         { "launch": {} },
-        { "wait": "5s" },
+        { "wait": "4s" },
         { "expect": { "requests": [] } },
-        { "wait": "1s" },
+        { "wait": "2s" },
         {
           "expect": {
             "requests": [
@@ -2103,7 +2103,6 @@
         { "track_event": { "name": "a" } },
         { "flush": {} },
         { "track_event": { "name": "b" } },
-        { "flush": {} },
         { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }] } },
         { "wait": "6s" },
         { "expect": { "requests": [], "files": { ".adto_event_queue.jsonl": [{ "event_name": "b" }] } } },

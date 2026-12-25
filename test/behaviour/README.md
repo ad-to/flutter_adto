@@ -10,7 +10,9 @@ byte, and check them in CI.
 1. **Nothing is skipped silently.** Check the whole file before running anything, native-only
    cases too. A step, field, matcher or value this README does not name is an error.
 2. **Case by case, from nothing.** Each case runs once per platform in `platforms` (without it:
-   `android` and `ios`), on an empty phone and with the default answers.
+   `android` and `ios`), on an empty phone and with the default answers. A native runner runs only the
+   cases that name its platform, and prints the rest. The fake phone has a device id and an app
+   version, an empty pasteboard and no Apple Ads token.
 3. **Time is virtual.** It stands still while steps run and moves only in `wait`. The case's clock
    starts at 12:00 UTC. No runner sleeps.
 4. **A step ends when the SDK is at rest:** all work that needs neither time nor a delayed answer
@@ -52,7 +54,7 @@ A step is an object with one of these names.
 
 | Step | What happens |
 |---|---|
-| `launch` | A process starts and the app starts the SDK. `config.enabled`: the setting (default true). `link`: the link that opened the app. `link_twice`: the system also hands it to whoever listens for links. `from_recents`: opened from the list of recent apps, with its old link. `background`: with no screen. `process: "other"`: a process that is not the app's main one |
+| `launch` | A process starts and the app starts the SDK. `config.enabled`: the setting (default true). `link`: the link that opened the app. `link_twice`: the system also hands it to whoever listens for links; a native runner hands it to the SDK once more through its second entry, the one for links that open the running app. `from_recents`: opened from the list of recent apps, with its old link. `background`: with no screen. `process: "other"`: a process that is not the app's main one |
 | `close` | The process is killed: its timers and the answers on their way are gone, files stay. Nothing listens any more. A relaunch is `close`, then `launch` |
 | `background`, `foreground` | The app leaves the screen, comes back. After a `background` launch, `foreground` is the first screen |
 | `link` | A link opens the running app |
@@ -64,11 +66,11 @@ A step is an object with one of these names.
 | `logout`, `flush` | The call |
 | `track_event` | `name`, `data`, and `times`: that many calls in a row, not waiting for each other |
 | `track_conversion` | `revenue` (a number, or `"NaN"`), `currency`, `event_name`, `transaction_id`, `store`, `transaction_type` |
-| `wait` | Time passes, timer by timer. After each one the SDK comes to rest before the next. With the app closed only the clock moves |
-| `answers` | Replaces the answer of each path named; `null` takes the case's own answer back |
+| `wait` | Time passes, timer by timer. After each one the SDK comes to rest before the next. A timer due exactly at the end fires in this `wait`. With the app closed only the clock moves |
+| `answers` | Replaces the answer of each path named; `null` removes the case's own answer, so the file's counts again |
 | `referrers` | Replaces what the stores answer |
 | `files` | Writes files, as if by another version or a damaged disk |
-| `together` | A list of calls and links in one turn: none waits for the one before, and the SDK comes to rest after the last |
+| `together` | A list of calls and links in one turn. The runner makes all of them before the SDK does any work, and the SDK comes to rest after the last. When the list starts with `launch`, the first screen comes after the last call, as with calls made in `Application.onCreate` |
 | `expect` | Checks, below. No time passes |
 
 `launch` and `set_enabled` can carry `"fails": true` beside them. Calls are started, not awaited: one
@@ -86,13 +88,14 @@ By name, in the SDK's own folder. A native SDK keeps the same names and fields. 
 | `{"$write_fails": true}` | Writing it fails, also through a temporary file beside it, until `false` |
 
 In them `{"$time": "-2d"}` is an ISO 8601 UTC time counted from now, `{"$day": "0d"}` the UTC day
-(`YYYY-MM-DD`).
+(`YYYY-MM-DD`). Here and in `expect`, both count on the phone's clock, also when `server_ahead` is set.
 
 ### Answers
 
 By path. The case's own answers come first, then the file's; in each the exact path, then a pattern
 (`*` is one part of the path), then `*` alone. An answer is an object, or a list: one per request,
-the last one repeated. Naming the path again starts its list over.
+the last one repeated. The position in a list survives `close`; naming the path again starts its
+list over.
 
 | | |
 |---|---|
