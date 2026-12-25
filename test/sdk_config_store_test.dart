@@ -5,6 +5,8 @@ import 'package:flutter_adto/flutter_adto.dart';
 import 'package:flutter_adto/src/services/sdk_config_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'killed_write.dart';
+
 /// The server's SDK settings are cached on disk for cache_seconds.
 void main() {
   late Directory dir;
@@ -53,6 +55,39 @@ void main() {
       expect(store.isFresh(now: t0.add(const Duration(minutes: 61))), isFalse);
     },
   );
+
+  File cache() => File('${dir.path}/${SdkConfigStore.fileName}');
+
+  test('a kill during a write leaves the previous settings whole', () async {
+    await store.save(AdtoSdkConfig.fromJson(fixture));
+    await killedWhileWriting(
+      () => store.save(
+        AdtoSdkConfig.fromJson({...fixture, 'fb_app_id': '2222222222'}),
+      ),
+    );
+    store.resetForTest(directoryProvider: () async => dir);
+    expect((await store.load())?.fbAppId, '1234567890');
+  });
+
+  test('the fetch time is written in UTC', () async {
+    final t = DateTime(2026, 10, 14, 12);
+    await store.save(AdtoSdkConfig.fromJson(fixture), now: t);
+    final json = jsonDecode(await cache().readAsString()) as Map;
+    expect(json['fetched_at'], t.toUtc().toIso8601String());
+  });
+
+  test('a cache an older SDK wrote in local time is read as local', () async {
+    await cache().writeAsString(
+      jsonEncode({
+        'fetched_at': '2026-10-14T12:00:00.000',
+        'config': AdtoSdkConfig.fromJson(fixture).toJson(),
+      }),
+    );
+    final t0 = DateTime(2026, 10, 14, 12);
+    await store.load();
+    expect(store.isFresh(now: t0.add(const Duration(minutes: 59))), isTrue);
+    expect(store.isFresh(now: t0.add(const Duration(minutes: 61))), isFalse);
+  });
 
   test('nothing cached is not fresh', () async {
     expect(await store.load(), isNull);

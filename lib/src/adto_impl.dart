@@ -2058,6 +2058,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
               timeout: deviceReadBudget,
             )
             : Future<DeviceHardwareInfo?>.value(null);
+    // The OS version goes out without the device tier too.
+    final osVersionFuture =
+        collectDeviceData
+            ? Future<String?>.value(null)
+            : _guard(
+              () => _deviceHardwareService.osVersion(
+                isAndroid: _isAndroid,
+                isIOS: _isIOS,
+              ),
+              timeout: deviceReadBudget,
+            );
     final networkFuture =
         collectDeviceData
             ? _guard(() => _collectNetworkInfo())
@@ -2092,6 +2103,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final appInfo = await appInfoFuture;
     final deviceId = await deviceIdFuture;
     final hardware = await hardwareFuture;
+    final osVersionRead = await osVersionFuture;
     final network = await networkFuture;
     final referrerRead = await referrerFuture;
     final webUserAgent = await webUaFuture;
@@ -2133,8 +2145,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
       os: deviceInfo['os'] as String?,
       // device_info_plus's version; dart:io's only where it holds one.
       osVersion: installOsVersion(
-        isAndroid: Platform.isAndroid,
-        hardwareVersion: hardware?.osVersion,
+        isAndroid: _isAndroid,
+        hardwareVersion: hardware?.osVersion ?? osVersionRead,
         platformVersion: deviceInfo['os_version'] as String?,
       ),
       language: deviceInfo['language'] as String?,
@@ -2928,18 +2940,31 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<void>? _optOut;
 
   Future<void> _saveAndClear() async {
+    var saved = true;
     try {
       await _sdkState.setEnabled(false);
     } catch (_) {
-      throw AdtoError.configError('Could not save the collection opt-out');
+      saved = false;
+      // The saved state still names the customer, whose identify may be among
+      // the events dropped below: the next start must not skip it as sent.
+      await _sdkState.recordLogout();
     }
+    // What was waiting is dropped even when the no could not be saved: the
+    // next start reads the old choice, and would send it.
     _parkedLinks.clear();
     _lastScreen = null;
     _pendingPaste = null;
     _clipboardRead = null;
+    var cleared = true;
     try {
       await _eventQueue.clear();
     } catch (_) {
+      cleared = false;
+    }
+    if (!saved) {
+      throw AdtoError.configError('Could not save the collection opt-out');
+    }
+    if (!cleared) {
       throw AdtoError.configError(
         'Opt-out saved but could not clear queued events',
       );

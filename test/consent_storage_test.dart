@@ -88,9 +88,65 @@ void main() {
       expect(attempts, 2);
       await expectLater(sdk.setEnabled(true), storageError);
       await expectSilent();
-      expect(await queue.readAsString(), contains('before'));
-      await sdk.setEnabled(false);
       expect(await queue.readAsString(), isEmpty);
+      await sdk.setEnabled(false);
+      await sdk.setEnabled(true);
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/events')));
+    },
+  );
+
+  test('what waited under a no that could not be saved is not sent by the '
+      'next start', () async {
+    final sdk = FlutterAdto();
+    await sdk.initialize(const AdtoConfig(apiKey: key, enabled: false));
+    await sdk.trackEvent('before');
+    await IOOverrides.runZoned(
+      () => expectLater(sdk.setEnabled(false), storageError),
+      createFile: (path) {
+        if (path == '${state.path}.tmp') {
+          throw const FileSystemException('state unavailable');
+        }
+        return Zone.root.run(() => File(path));
+      },
+    );
+    // Nothing says no on disk, so the next start collects.
+    await h.relaunch();
+    final next = FlutterAdto();
+    await next.initialize(config);
+    expect(await next.isEnabled(), isTrue);
+    await next.flush();
+    await h.settle();
+    expect(h.paths, isNot(contains('POST /api/v1/events')));
+  });
+
+  test(
+    'the same identify is sent again after a no that could not be saved',
+    () async {
+      final sdk = FlutterAdto();
+      await sdk.initialize(config);
+      await sdk.identify(customerId: 'A');
+      await IOOverrides.runZoned(
+        () => expectLater(sdk.setEnabled(false), storageError),
+        createFile: (path) {
+          if (path == '${state.path}.tmp') {
+            throw const FileSystemException('state unavailable');
+          }
+          return Zone.root.run(() => File(path));
+        },
+      );
+      expect(h.paths, isNot(contains('POST /api/v1/events')));
+      await h.relaunch();
+      final next = FlutterAdto();
+      await next.initialize(config);
+      await next.identify(customerId: 'A');
+      await next.flush();
+      await h.until(() => h.paths.contains('POST /api/v1/events'));
+      final sent = h.requests.where((r) => r.url.path == '/api/v1/events');
+      final events = jsonDecode(sent.single.body)['events'] as List;
+      expect(events.single, containsPair('type', 'identify'));
+      expect(events.single, containsPair('customer_id', 'A'));
+      expect(File('${h.dir.path}/.adto_logout.json').existsSync(), isFalse);
     },
   );
 

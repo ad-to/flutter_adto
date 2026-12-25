@@ -329,8 +329,8 @@ class SdkStateStore {
     return true;
   }
 
-  /// Record a logout made while the state is [unreadable]: the state file,
-  /// which holds the choice, is left alone. The next read that succeeds drops
+  /// Record a logout made while the state is [unreadable], or a denial that
+  /// could not be saved: the state file, which holds the choice, is left alone. The next read that succeeds drops
   /// the customer. If even this can't be written (no storage directory), it
   /// is kept for this process.
   Future<void> recordLogout() {

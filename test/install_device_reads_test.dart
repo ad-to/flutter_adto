@@ -71,15 +71,17 @@ void main() {
       );
     });
 
-    test('iOS falls back to dart:io, which carries the version', () {
-      expect(
-        installOsVersion(
-          isAndroid: false,
-          hardwareVersion: null,
-          platformVersion: 'Version 18.5 (Build 22F76)',
-        ),
-        'Version 18.5 (Build 22F76)',
+    test('iOS falls back to the version in dart:io, without the build', () {
+      String? fallback(String platformVersion) => installOsVersion(
+        isAndroid: false,
+        hardwareVersion: null,
+        platformVersion: platformVersion,
       );
+      expect(fallback('Version 18.5 (Build 22F76)'), '18.5');
+      expect(fallback('Version 17.5.1 (Build 21F90)'), '17.5.1');
+      // The text is in the app's language.
+      expect(fallback('バージョン17.5（ビルド21F79）'), '17.5');
+      expect(fallback('unknown'), isNull);
     });
   });
 }

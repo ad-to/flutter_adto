@@ -5,6 +5,15 @@ import 'package:path_provider/path_provider.dart';
 
 import 'identifier_channel.dart';
 
+/// Write [contents] to a temporary file beside [file], then rename it over
+/// [file]: the rename is atomic, so a process killed mid-write leaves the old
+/// file whole. Callers write one at a time, as the temporary file is shared.
+Future<void> writeAtomically(File file, String contents) async {
+  final temp = File('${file.path}.tmp');
+  await temp.writeAsString(contents, flush: true);
+  await temp.rename(file.path);
+}
+
 /// The SDK's private, backup-excluded directory.
 ///
 /// Every piece of SDK state — the install sentinel, the persisted SDK

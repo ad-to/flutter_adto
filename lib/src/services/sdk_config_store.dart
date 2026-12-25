@@ -8,6 +8,8 @@ import 'sdk_storage.dart';
 
 /// The server's SDK settings, cached on disk with the time they were
 /// fetched, so a launch without network still uses the last known values.
+/// The time is written in UTC; older SDKs wrote local time without a zone,
+/// which still reads as local.
 class SdkConfigStore {
   SdkConfigStore._internal();
   static final SdkConfigStore _instance = SdkConfigStore._internal();
@@ -19,6 +21,7 @@ class SdkConfigStore {
   DateTime? _fetchedAt;
   Future<Directory> Function()? _directoryProvider;
   bool _loaded = false;
+  Future<void> _writes = Future.value();
 
   AdtoSdkConfig? get config => _config;
 
@@ -27,6 +30,7 @@ class SdkConfigStore {
     _config = null;
     _fetchedAt = null;
     _loaded = false;
+    _writes = Future.value();
     _directoryProvider = directoryProvider;
   }
 
@@ -65,17 +69,21 @@ class SdkConfigStore {
         Duration(seconds: c.cacheSeconds);
   }
 
-  Future<void> save(AdtoSdkConfig config, {DateTime? now}) async {
+  /// Writes run one at a time, and each replaces the cache in one step.
+  Future<void> save(AdtoSdkConfig config, {DateTime? now}) {
     _config = config;
-    _fetchedAt = now ?? DateTime.now();
+    final fetchedAt = _fetchedAt = now ?? DateTime.now();
     _loaded = true;
-    try {
-      await (await _file()).writeAsString(
-        jsonEncode({
-          'fetched_at': _fetchedAt!.toIso8601String(),
-          'config': config.toJson(),
-        }),
-      );
-    } catch (_) {}
+    return _writes = _writes.then((_) async {
+      try {
+        await writeAtomically(
+          await _file(),
+          jsonEncode({
+            'fetched_at': fetchedAt.toUtc().toIso8601String(),
+            'config': config.toJson(),
+          }),
+        );
+      } catch (_) {}
+    });
   }
 }

@@ -4,11 +4,15 @@
 # with R8 on and both store libraries added. One script for every AdTo SDK;
 # flutter_adto holds the original.
 #
-#   tool/check_r8_keeps.sh path/to/app-release.apk
+#   tool/check_r8_keeps.sh path/to/app-release.apk [module-folder]
+#
+# The module folder holds src/main with InstallReferrers.kt; without it,
+# android/ beside this script.
 set -euo pipefail
-apk="${1:?usage: $0 app-release.apk}"
+apk="${1:?usage: $0 app-release.apk [module-folder]}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
-source_file="$(find "$here/android/src/main" -name InstallReferrers.kt)"
+module="${2:-$here/android}"
+source_file="$(find "$module/src/main" -name InstallReferrers.kt)"
 analyzer="$(command -v apkanalyzer || echo "${ANDROID_HOME:?set ANDROID_HOME}/cmdline-tools/latest/bin/apkanalyzer")"
 
 # One "<C|M|F> <class and member>" line for everything the APK's dex defines.

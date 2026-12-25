@@ -19,14 +19,18 @@ Duration deviceReadTimeout({
   required Duration referrerTimeout,
 }) => isAndroid && referrerTimeout > aux ? referrerTimeout : aux;
 
-/// The OS version an install reports: the hardware read's, else dart:io's
-/// on iOS only.
+/// The OS version an install reports, plain ("17.5", "14"): the device
+/// read's, else on iOS the one in dart:io's.
 ///
 /// dart:io's `Platform.operatingSystemVersion` is "Version 17.5 (Build
-/// 21F79)" on iOS, which carries the version, and the build's display
-/// string on Android ("M1AJQ.T585XXU7CUH1"), which does not.
+/// 21F79)" on iOS, in the app's language, which carries the version, and the
+/// build's display string on Android ("M1AJQ.T585XXU7CUH1"), which does not.
 String? installOsVersion({
   required bool isAndroid,
   required String? hardwareVersion,
   required String? platformVersion,
-}) => hardwareVersion ?? (isAndroid ? null : platformVersion);
+}) =>
+    hardwareVersion ??
+    (isAndroid
+        ? null
+        : RegExp(r'\d+(\.\d+)*').firstMatch(platformVersion ?? '')?.group(0));
