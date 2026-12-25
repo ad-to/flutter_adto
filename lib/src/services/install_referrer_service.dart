@@ -109,9 +109,10 @@ class ReferrerRead {
 /// Reads every store's install referrer through the native plugin and picks
 /// the one the install registration carries.
 ///
-/// Winner rule (Branch `InstallReferrers.kt`): among stores that returned a
-/// non-empty referrer, the latest `installBeginTimestamp` wins; Google Play
-/// wins ties and unknown timestamps. Meta's provider stays on its own
+/// Winner rule: among stores that returned a non-empty referrer, one that
+/// names a click (`adto_click`) beats one that does not; then the latest
+/// `installBeginTimestamp` wins (Branch `InstallReferrers.kt`), and Google
+/// Play wins ties and unknown timestamps. Meta's provider stays on its own
 /// channel call (it is a click record, not a store referrer).
 class InstallReferrerService {
   InstallReferrerService({IdentifierChannel? channel})
@@ -231,11 +232,15 @@ class InstallReferrerService {
     return pickWinner(raw, waitMs: waitMs);
   }
 
+  /// The click a referrer names, as the server reads it.
+  static final RegExp _clickTag = RegExp(r'adto_click=[A-Za-z0-9_-]');
+
   /// Pure winner selection over every store's read.
   static ReferrerResult pickWinner(
     Map<String, StoreReferrer> all, {
     int? waitMs,
   }) {
+    bool namesClick(StoreReferrer s) => _clickTag.hasMatch(s.referrer!);
     final candidates =
         all.values
             .where(
@@ -250,6 +255,8 @@ class InstallReferrerService {
     final totalAttempts = all.values.fold<int>(0, (m, s) => m + s.attempts);
     if (candidates.isNotEmpty) {
       candidates.sort((a, b) {
+        final clickA = namesClick(a);
+        if (clickA != namesClick(b)) return clickA ? -1 : 1;
         final ta = a.installBeginTs ?? 0;
         final tb = b.installBeginTs ?? 0;
         if (ta != tb) return tb.compareTo(ta); // latest install-begin first

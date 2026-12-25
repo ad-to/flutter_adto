@@ -28,6 +28,8 @@ void main() {
     waitMs: waitMs,
   );
 
+  const oemStores = ['huawei', 'samsung', 'xiaomi', 'vivo'];
+
   group('pickWinner', () {
     test(
       'the store whose install began last wins; telemetry is aggregated',
@@ -57,6 +59,39 @@ void main() {
         expect(r.isDefinitive, isTrue);
       },
     );
+
+    test('a referrer that names the click beats a later one that does not, '
+        'from either side', () {
+      for (final oem in oemStores) {
+        for (final (clicked, other) in [
+          ('google_play', oem),
+          (oem, 'google_play'),
+        ]) {
+          final r = InstallReferrerService.pickWinner({
+            other: sr(
+              other,
+              referrer: 'utm_source=(not set)',
+              installBegin: 2000,
+            ),
+            clicked: sr(clicked, referrer: 'adto_click=p', installBegin: 1000),
+          });
+          expect(r.store, clicked, reason: '$clicked over $other');
+          expect(r.referrer, 'adto_click=p');
+        }
+      }
+    });
+
+    test('where no referrer names a click, the latest still wins', () {
+      final r = InstallReferrerService.pickWinner({
+        'google_play': sr(
+          'google_play',
+          referrer: 'utm_source=a',
+          installBegin: 1000,
+        ),
+        'samsung': sr('samsung', referrer: 'utm_source=b', installBegin: 2000),
+      });
+      expect(r.store, 'samsung');
+    });
 
     test('google_play wins ties and unknown timestamps', () {
       final r = InstallReferrerService.pickWinner({
