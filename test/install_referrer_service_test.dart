@@ -115,15 +115,30 @@ void main() {
                 oem: sr(oem, status: status, installer: true),
               });
               final reason = '$oem $status, Play $play';
+              final organic = play == ReferrerResult.organicPlayReferrer;
               expect(r.status, status, reason: reason);
-              expect(r.store, oem, reason: reason);
-              expect(r.hasReferrer, isFalse, reason: reason);
+              expect(r.store, organic ? oem : 'google_play', reason: reason);
+              expect(r.referrer, organic ? null : play, reason: reason);
               expect(r.isDefinitive, isFalse, reason: reason);
             }
           }
         }
       },
     );
+
+    test("another store's ad referrer is kept while the installer has not "
+        'answered', () {
+      const ad = 'utm_source=apps.facebook.com&utm_content=x';
+      final r = InstallReferrerService.pickWinner({
+        'google_play': sr('google_play', referrer: ad, installBegin: 1000),
+        'samsung': sr('samsung', status: ReferrerStatus.error, installer: true),
+      });
+      expect(r.referrer, ad);
+      expect(r.store, 'google_play');
+      expect(r.installBeginTs, 1000);
+      expect(r.status, ReferrerStatus.error);
+      expect(r.isDefinitive, isFalse);
+    });
 
     test('a referrer that names the click settles it all the same', () {
       final r = InstallReferrerService.pickWinner({

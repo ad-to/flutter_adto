@@ -52,6 +52,12 @@ class Harness {
   /// What the native getDeviceId answers (null: nothing).
   String? deviceId;
 
+  /// What the native getInstallReferrers answers (null: no reader), how
+  /// often it was asked, and when set, what the answer waits for.
+  Map<String, Object?>? installReferrers;
+  int installReferrerReads = 0;
+  Completer<void>? installReferrersHold;
+
   /// When set, getDeviceId answers only once this completes (a read that
   /// hangs).
   Completer<String?>? deviceIdHold;
@@ -113,6 +119,10 @@ class Harness {
           return launchedFromHistory ? {'fromHistory': true} : null;
         case 'getDeviceId':
           return deviceIdHold != null ? deviceIdHold!.future : deviceId;
+        case 'getInstallReferrers':
+          installReferrerReads++;
+          await installReferrersHold?.future;
+          return installReferrers;
         case 'pasteboardChangeCount':
           return pasteboardChangeCount;
         case 'pasteboardHasUrl':
@@ -2647,6 +2657,119 @@ void main() {
         expect(sent['attempt'], 11);
         expect(sent['previous_error'], 'dns');
         expect(FlutterAdto().currentAppInstall, isNotNull);
+      },
+    );
+  });
+
+  group("the store that installed the app has not answered", () {
+    const ad = 'utm_source=apps.facebook.com&utm_content=x';
+    const click = 'adto_click=samsung-click-1&adto_l=demo/welcome';
+    const play = {'status': 'ok', 'referrer': ad};
+    const samsungFailed = {'status': 'error', 'installer': true};
+    const samsungClick = {'status': 'ok', 'referrer': click, 'installer': true};
+
+    setUp(() {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
+      h.answer = (r) async {
+        if (!r.url.path.endsWith('/claim')) return null;
+        final sent = jsonDecode(r.body) as Map<String, dynamic>;
+        final verdict =
+            jsonDecode(
+                  File(
+                    'test/fixtures/wire/install-verdict-matched.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>;
+        final named = '${sent['install_referrer']}'.contains('adto_click');
+        return http.Response(
+          jsonEncode({...verdict, 'claim': named ? 'upgraded' : 'rejected'}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+    });
+
+    List<Map<String, dynamic>> sent(bool Function(String path) at) => [
+      for (final r in h.requests)
+        if (at(r.url.path)) jsonDecode(r.body) as Map<String, dynamic>,
+    ];
+    List<Map<String, dynamic>> installs() =>
+        sent((p) => p == '/api/v1/app-installs');
+    List<Map<String, dynamic>> claims() => sent((p) => p.endsWith('/claim'));
+
+    Future<void> launch([AdtoConfig with_ = config]) async {
+      await FlutterAdto().initialize(with_);
+      await h.settle();
+    }
+
+    test(
+      "the registration carries another store's referrer, and the installer's "
+      'click still upgrades it, once',
+      () async {
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        await launch();
+        expect(installs().single['install_referrer'], ad);
+        expect(installs().single['referrer_store'], 'google_play');
+        expect(installs().single['referrer_status'], 'error');
+
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
+
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        await h.relaunch();
+        await launch();
+        expect(claims().single['install_referrer'], click);
+        expect(claims().single['referrer_store'], 'samsung');
+        expect(claims().single['referrer_status'], 'ok');
+
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
+        expect(h.installReferrerReads, 3);
+      },
+    );
+
+    test('a store that never answers is read on five later launches', () async {
+      h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+      await launch();
+      expect(installs().single['install_referrer'], ad);
+      for (var i = 0; i < 7; i++) {
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
+      }
+      expect(h.installReferrerReads, 6);
+    });
+
+    test(
+      'a referrer read after the registration left is sent, and the store is '
+      'still asked again',
+      () async {
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        h.installReferrersHold = Completer<void>();
+        await launch(
+          const AdtoConfig(
+            apiKey: 'adto_0123456789abcdef0123456789abcdef',
+            baseUrl: 'https://api.adto.app',
+            linkRootDomain: 'adto.app',
+            installReferrerTimeout: Duration(milliseconds: 1),
+          ),
+        );
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(installs().single, isNot(contains('install_referrer')));
+
+        h.installReferrersHold!.complete();
+        h.installReferrersHold = null;
+        await h.settle();
+        expect(claims().single['install_referrer'], ad);
+        expect(claims().single['referrer_status'], 'error');
+
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        await h.relaunch();
+        await launch();
+        expect(claims().single['install_referrer'], click);
       },
     );
   });

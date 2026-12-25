@@ -114,9 +114,10 @@ class ReferrerRead {
 /// `installBeginTimestamp` wins (Branch `InstallReferrers.kt`), and Google
 /// Play wins ties and unknown timestamps. While the store that installed the
 /// app has not answered (a transient status), only a referrer that names a
-/// click settles the read: otherwise that store's status is the result, so a
-/// later launch reads again. Meta's provider stays on its own channel call
-/// (it is a click record, not a store referrer).
+/// click settles the read: otherwise the result carries that store's status,
+/// with another store's referrer if there is one, so the registration sends
+/// it and a later launch reads again. Meta's provider stays on its own channel
+/// call (it is a click record, not a store referrer).
 class InstallReferrerService {
   InstallReferrerService({IdentifierChannel? channel})
     : _channel = channel ?? IdentifierChannel();
@@ -244,7 +245,7 @@ class InstallReferrerService {
     int? waitMs,
   }) {
     bool namesClick(StoreReferrer s) => _clickTag.hasMatch(s.referrer!);
-    var candidates =
+    final candidates =
         all.values
             .where(
               (s) =>
@@ -257,7 +258,6 @@ class InstallReferrerService {
         all.values
             .where((s) => s.installer && !ReferrerStatus.isDefinitive(s.status))
             .firstOrNull;
-    if (owed != null && !candidates.any(namesClick)) candidates = [];
     final totalWait =
         waitMs ??
         all.values.fold<int>(0, (m, s) => s.waitMs > m ? s.waitMs : m);
@@ -275,7 +275,7 @@ class InstallReferrerService {
       });
       final w = candidates.first;
       return ReferrerResult(
-        status: ReferrerStatus.ok,
+        status: owed == null || namesClick(w) ? ReferrerStatus.ok : owed.status,
         store: w.store,
         referrer: w.referrer!.trim(),
         clickTs: w.clickTs,

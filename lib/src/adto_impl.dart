@@ -99,10 +99,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
   static bool? debugIsIOS;
   static bool get _isIOS => debugIsIOS ?? Platform.isIOS;
 
-  /// Tests run on the host: true stands in for Android in the check for a
-  /// launch from the recents screen.
+  /// Tests run on the host: true stands in for Android in the install
+  /// referrer reads and the check for a launch from the recents screen.
   @visibleForTesting
   static bool? debugIsAndroid;
+  static bool get _isAndroid => debugIsAndroid ?? Platform.isAndroid;
 
   /// App links instance for handling deep links
   final _appLinks = AppLinks();
@@ -573,7 +574,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// either.
   Future<void> _setupAppLinks() async {
     try {
-      if (debugIsAndroid ?? Platform.isAndroid) {
+      if (_isAndroid) {
         // Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY guard: a task
         // re-launched from recents replays the original intent (and its
         // link) — not a new open, so neither logged nor emitted.
@@ -1837,7 +1838,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
         // referrer retry, the pasteboard alert the user answered late, the
         // paste-control URL that beat the install id.
         final lateReferrer = outcome.lateReferrer;
-        if (lateReferrer != null) unawaited(lateReferrer.then(_claimReferrer));
+        if (lateReferrer != null) {
+          unawaited(
+            lateReferrer.then(
+              (read) => _claimReferrer(read, missedRegistration: true),
+            ),
+          );
+        }
         final lateClipboard = outcome.lateClipboard;
         if (lateClipboard != null) {
           unawaited(
@@ -1975,6 +1982,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       timeout: config.installReferrerTimeout,
       oemStores: _oemStoreReferrers(config),
       provider: config.installReferrerProvider,
+      isAndroid: _isAndroid,
     );
     // The two reads an install is poorest without get as long as the
     // referrer read beside them already takes (install_device_reads.dart).
@@ -2250,14 +2258,23 @@ final class FlutterAdtoImpl implements FlutterAdto {
   String? get _trackedInstallId =>
       _lastInstallId ?? _installState.current?.installId ?? _sdkState.installId;
 
-  /// Send a referrer read that happened after the registration. The
-  /// sentinel's `referrer_claimed` flag is written only once the server
-  /// acknowledged (Adjust's ack-gated install-referrer flag).
-  Future<void> _claimReferrer(ReferrerResult referrer) async {
+  /// Send a referrer read that happened after the registration, once its
+  /// status is final. The sentinel's `referrer_claimed` flag is written only
+  /// once the server acknowledged (Adjust's ack-gated install-referrer flag).
+  /// [missedRegistration] is for the answer the registration did not wait
+  /// for: its referrer goes now whatever the status, and a status that is not
+  /// final leaves the question open.
+  Future<void> _claimReferrer(
+    ReferrerResult referrer, {
+    bool missedRegistration = false,
+  }) async {
     final installId = _trackedInstallId;
     if (installId == null || _config == null) return;
     if (_installState.current?.referrerClaimed == true) return;
-    if (!(referrer.hasReferrer || referrer.isDefinitive)) return;
+    if (!referrer.isDefinitive &&
+        !(missedRegistration && referrer.hasReferrer)) {
+      return;
+    }
     try {
       final verdict = await _claim(installId, {
         'claim_source': 'late_referrer',
@@ -2279,8 +2296,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
         if (_installState.current != null)
           'attempt': _installState.current!.attempt,
       });
-      // 200 or 404: the question is settled either way.
-      await _installState.markReferrerClaimed(referrer.status);
+      // Acknowledged: a final answer, or an install the server no longer
+      // knows (404), settles the question.
+      if (referrer.isDefinitive || verdict == null) {
+        await _installState.markReferrerClaimed(referrer.status);
+      }
       if (verdict == null) {
         _log('Install claim: unknown install, referrer retries stopped');
       }
@@ -2349,7 +2369,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       final installId = state.installId ?? _trackedInstallId;
       if (installId == null) return;
 
-      if (Platform.isAndroid &&
+      if (_isAndroid &&
           !state.referrerClaimed &&
           state.referrerLaunches < InstallStateStore.maxReferrerLaunches) {
         await _installState.bumpReferrerLaunches();
@@ -2357,8 +2377,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
           timeout: config.installReferrerTimeout,
           oemStores: _oemStoreReferrers(config),
           provider: config.installReferrerProvider,
+          isAndroid: _isAndroid,
         );
-        if (read.result.hasReferrer || read.result.isDefinitive) {
+        if (read.result.isDefinitive) {
           await _claimReferrer(read.result);
         } else if (read.late != null) {
           unawaited(read.late!.then(_claimReferrer));
