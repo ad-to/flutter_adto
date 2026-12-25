@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_adto/src/services/install_state_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'killed_write.dart';
+
 void main() {
   late Directory tempDir;
   final store = InstallStateStore();
@@ -273,6 +275,79 @@ void main() {
     await store.markReferrerSent();
     final reinstalled = await store.begin(packageFirstInstallTs: 2000);
     expect(reinstalled.state!.referrerSent, isFalse);
+  });
+
+  // A cut file reads as "no sentinel", and the install registers again.
+  test('a kill during a write leaves the previous sentinel whole', () async {
+    await store.begin();
+    await store.markTracked(installId: 'inst-1', referrerClaimed: false);
+    await restart();
+    await killedWhileWriting(() async {
+      await store.load();
+      await store.markReferrerSent();
+    });
+    await restart();
+    final d = await store.begin();
+    expect(d.kind, InstallDecisionKind.alreadyTracked);
+    expect(d.state!.installId, 'inst-1');
+    expect(d.state!.referrerSent, isFalse);
+  });
+
+  test(
+    'writes made at once leave a whole file with the last of them',
+    () async {
+      await store.begin();
+      await store.markTracked(installId: 'i', referrerClaimed: false);
+      await Future.wait([
+        store.markReferrerSent(),
+        store.markAsaClaimed(),
+        store.markReferrerClaimed('ok'),
+      ]);
+      await restart();
+      final s = (await store.load())!;
+      expect(s.referrerSent, isTrue);
+      expect(s.asaClaimed, isTrue);
+      expect(s.referrerClaimed, isTrue);
+    },
+  );
+
+  test('times are written in UTC', () async {
+    final t = DateTime(2026, 10, 12, 10);
+    await store.begin(now: t);
+    await store.markFailed('timeout', now: t);
+    await store.markTracked(installId: 'i', referrerClaimed: false, now: t);
+    final json =
+        jsonDecode(
+              await File(
+                '${tempDir.path}/${InstallStateStore.fileName}',
+              ).readAsString(),
+            )
+            as Map;
+    for (final key in [
+      'created_at',
+      'attempted_at',
+      'last_attempt_at',
+      'tracked_at',
+    ]) {
+      expect(json[key], t.toUtc().toIso8601String(), reason: key);
+    }
+  });
+
+  test('a file an older SDK wrote in local time is read as local', () async {
+    final t = DateTime(2026, 10, 12, 10);
+    File('${tempDir.path}/${InstallStateStore.fileName}').writeAsStringSync(
+      jsonEncode({
+        'v': 2,
+        'status': 'pending',
+        'install_attempt_id': '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
+        'attempt': 1,
+        'created_at': '2026-10-12T10:00:00.000',
+        'attempted_at': '2026-10-12T10:00:00.000',
+      }),
+    );
+    final claimed = await store.begin(now: t.add(const Duration(seconds: 30)));
+    expect(claimed.kind, InstallDecisionKind.inFlight);
+    expect(claimed.state!.createdAt.isAtSameMomentAs(t), isTrue);
   });
 
   test('uuidV4 is version 4 / variant 1 and unique', () {

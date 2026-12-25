@@ -233,11 +233,11 @@ and ignores tracking and `identify` calls until you enable collection again.
 
 If saving fails twice or clearing the queue fails, the call throws an `AdtoError`
 of type `configuration`. Collection stays off in this process. Retry
-`await adto.setEnabled(false)` before enabling again. If the denial was never saved,
-the next launch may use the previous choice or the starting value, with the events
-queued earlier still stored, and can send them. If it was saved, it stays in force:
-at the next start `initialize` clears any leftover events without sending them, and
-throws if cleanup still fails.
+`await adto.setEnabled(false)` before enabling again. The queued events are cleared
+even when the denial could not be saved, but a denial that was never saved is lost on
+restart: the next launch may use the previous choice or the starting value, and
+collect again. If it was saved, it stays in force: at the next start `initialize`
+clears any leftover events without sending them, and throws if cleanup still fails.
 
 Enabling again resumes collection and registers the install if needed. Call `identify`
 again if you want new events associated with a customer.

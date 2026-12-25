@@ -5,6 +5,18 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **An opt-out that could not be saved kept the queued events**, which the next start sent.
+  `setEnabled(false)` now clears them even when it throws because the choice could not be saved.
+- **Closing the app during a write could register the install a second time**: the file that
+  records the registration was written in place, and a half-written one read as none. It and
+  the cached settings are now replaced in one step, with their times in UTC.
+- **Without the device tier, the install had no OS version on Android** and a text such as
+  `Version 17.5 (Build 21F79)` on iOS. It now sends the plain version (`14`, `17.5`).
+
 ## [1.5.2] - 2026-12-25
 
 ### Changed

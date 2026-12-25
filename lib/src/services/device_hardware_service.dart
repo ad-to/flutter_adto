@@ -82,6 +82,21 @@ class DeviceHardwareService {
     }
   }
 
+  /// The OS version alone ("14", "17.5"): it is sent without the device tier
+  /// too, so nothing else is taken from the read. Null when it fails.
+  Future<String?> osVersion({
+    required bool isAndroid,
+    required bool isIOS,
+  }) async {
+    try {
+      if (isAndroid) return _clean((await _plugin.androidInfo).version.release);
+      if (isIOS) return _clean((await _plugin.iosInfo).systemVersion);
+    } catch (_) {
+      // Never breaks install tracking.
+    }
+    return null;
+  }
+
   Future<DeviceHardwareInfo> collect() async {
     final screen = _screen();
     try {

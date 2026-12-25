@@ -88,11 +88,37 @@ void main() {
       expect(attempts, 2);
       await expectLater(sdk.setEnabled(true), storageError);
       await expectSilent();
-      expect(await queue.readAsString(), contains('before'));
-      await sdk.setEnabled(false);
       expect(await queue.readAsString(), isEmpty);
+      await sdk.setEnabled(false);
+      await sdk.setEnabled(true);
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/events')));
     },
   );
+
+  test('what waited under a no that could not be saved is not sent by the '
+      'next start', () async {
+    final sdk = FlutterAdto();
+    await sdk.initialize(const AdtoConfig(apiKey: key, enabled: false));
+    await sdk.trackEvent('before');
+    await IOOverrides.runZoned(
+      () => expectLater(sdk.setEnabled(false), storageError),
+      createFile: (path) {
+        if (path == '${state.path}.tmp') {
+          throw const FileSystemException('state unavailable');
+        }
+        return Zone.root.run(() => File(path));
+      },
+    );
+    // Nothing says no on disk, so the next start collects.
+    await h.relaunch();
+    final next = FlutterAdto();
+    await next.initialize(config);
+    expect(await next.isEnabled(), isTrue);
+    await next.flush();
+    await h.settle();
+    expect(h.paths, isNot(contains('POST /api/v1/events')));
+  });
 
   test('a transient denial failure recovers before a racing enable', () async {
     final sdk = FlutterAdto();

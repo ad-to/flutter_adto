@@ -36,7 +36,10 @@ import 'sdk_storage.dart';
 ///    referrer whose status is not final is sent only while it has none.
 ///
 /// Pure JSON, best-effort I/O (never throws into app code), test-injectable
-/// directory like the other stores.
+/// directory like the other stores. Each write replaces the file in one step
+/// (a cut file would read as "no sentinel" and register the install again).
+/// Times are written in UTC; older SDKs wrote local time without a zone,
+/// which still reads as local.
 enum InstallStatus { pending, tracked, failed, abandoned }
 
 class InstallState {
@@ -135,11 +138,10 @@ class InstallState {
     'status': status.name,
     'install_attempt_id': installAttemptId,
     'attempt': attempt,
-    'created_at': createdAt.toIso8601String(),
-    if (attemptedAt != null) 'attempted_at': attemptedAt!.toIso8601String(),
-    if (trackedAt != null) 'tracked_at': trackedAt!.toIso8601String(),
-    if (lastAttemptAt != null)
-      'last_attempt_at': lastAttemptAt!.toIso8601String(),
+    'created_at': _utc(createdAt),
+    if (attemptedAt != null) 'attempted_at': _utc(attemptedAt!),
+    if (trackedAt != null) 'tracked_at': _utc(trackedAt!),
+    if (lastAttemptAt != null) 'last_attempt_at': _utc(lastAttemptAt!),
     if (lastError != null) 'last_error': lastError,
     if (installId != null) 'install_id': installId,
     if (packageFirstInstallTs != null)
@@ -152,6 +154,8 @@ class InstallState {
     if (recoveredFrom != null) 'recovered_from': recoveredFrom,
     'plugin_version': pluginVersion,
   };
+
+  static String _utc(DateTime time) => time.toUtc().toIso8601String();
 
   /// Null for anything that is not a well-formed v2 sentinel.
   static InstallState? fromJson(Map<String, dynamic> json) {
@@ -249,6 +253,7 @@ class InstallStateStore {
   File? _file;
   InstallState? _current;
   Future<Directory> Function()? _directoryProvider;
+  Future<void> _writes = Future.value();
 
   /// The in-memory copy after [load] / [begin] (null until then).
   InstallState? get current => _current;
@@ -258,6 +263,8 @@ class InstallStateStore {
     Future<Directory> Function()? directoryProvider,
     bool keepFile = false,
   }) async {
+    await _writes;
+    _writes = Future.value();
     _file = null;
     _current = null;
     _directoryProvider = directoryProvider;
@@ -312,7 +319,7 @@ class InstallStateStore {
     int? packageFirstInstallTs,
     DateTime? now,
   }) async {
-    final t = now ?? DateTime.now();
+    final t = (now ?? DateTime.now()).toUtc();
     final existing = await load(packageFirstInstallTs: packageFirstInstallTs);
     if (existing == null) {
       final fresh = InstallState(
@@ -355,7 +362,7 @@ class InstallStateStore {
   Future<bool> beginRecovery(String lostInstallId, {DateTime? now}) async {
     final existing = _current ?? await load();
     if (existing?.recoveredFrom == lostInstallId) return false;
-    final t = now ?? DateTime.now();
+    final t = (now ?? DateTime.now()).toUtc();
     await _persist(
       InstallState(
         status: InstallStatus.failed,
@@ -466,13 +473,15 @@ class InstallStateStore {
     return next;
   }
 
-  Future<void> _persist(InstallState state) async {
+  /// Writes run one at a time, in the order asked for.
+  Future<void> _persist(InstallState state) {
     _current = state;
-    try {
-      final file = await _fileRef();
-      await file.writeAsString(jsonEncode(state.toJson()), flush: true);
-    } catch (_) {
-      // Best effort: the in-memory state still drives this process.
-    }
+    return _writes = _writes.then((_) async {
+      try {
+        await writeAtomically(await _fileRef(), jsonEncode(state.toJson()));
+      } catch (_) {
+        // Best effort: the in-memory state still drives this process.
+      }
+    });
   }
 }
