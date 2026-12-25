@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://adto.app"><img src=".github/adto-readme.png" alt="AdTo: Flutter SDK" width="800"></a>
+  <a href="https://adto.app/?utm_source=flutter_adto&amp;utm_medium=readme"><img src=".github/adto-readme.png" alt="AdTo: Flutter SDK" width="800"></a>
 </p>
 
 <div align="center">
@@ -19,7 +19,7 @@
 
 </div>
 
-With [AdTo](https://adto.app) you make links to your app. This package lets your Flutter app:
+With [AdTo](https://adto.app/?utm_source=flutter_adto&utm_medium=readme) you make links to your app. This package lets your Flutter app:
 
 - **Open links.** A link opens your app when it is installed, and the store when it is not.
 - **Remember the link after the install.** A new user lands on the page they tapped, even after
@@ -40,7 +40,7 @@ You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
 
 ### 1. Get your SDK key
 
-Sign up at [dashboard.adto.app](https://dashboard.adto.app/login) and pick a username. Your
+Sign up at [dashboard.adto.app](https://dashboard.adto.app/login?tab=signup&utm_source=flutter_adto&utm_medium=readme) and pick a username. Your
 links will live on `<username>.adto.app`. Your **SDK key** (`adto_pub_…`) is in Dashboard →
 Settings.
 
