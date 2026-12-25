@@ -7,8 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'sdk_harness_test.dart' show Harness;
 
-/// The OS version goes out without the device tier: the plain one, and none
-/// of the hardware beside it.
+/// The OS version goes out without the device tier, with the install and with
+/// a link click: the plain one, and none of the hardware beside it.
 void main() {
   const config = AdtoConfig(
     apiKey: 'adto_0123456789abcdef0123456789abcdef',
@@ -29,15 +29,21 @@ void main() {
     await h.tearDown();
   });
 
-  Future<Map> installFrom(Map<String, Object?> deviceInfo) async {
+  Future<Map> bodyFrom(Map<String, Object?> deviceInfo, String path) async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (_) async => deviceInfo);
     await FlutterAdto().initialize(config);
-    await h.until(() => h.paths.contains('POST /api/v1/app-installs'));
-    final install = h.requests.singleWhere(
-      (r) => r.url.path == '/api/v1/app-installs',
-    );
-    return jsonDecode(install.body) as Map;
+    await h.until(() => h.paths.contains('POST $path'));
+    final request = h.requests.singleWhere((r) => r.url.path == path);
+    return jsonDecode(request.body) as Map;
+  }
+
+  Future<Map> installFrom(Map<String, Object?> deviceInfo) =>
+      bodyFrom(deviceInfo, '/api/v1/app-installs');
+
+  Future<Map> clickFrom(Map<String, Object?> deviceInfo) {
+    h.initialLink = 'https://demo.adto.app/spring';
+    return bodyFrom(deviceInfo, '/api/v1/clicks');
   }
 
   test('Android sends its version without the device tier', () async {
@@ -53,6 +59,25 @@ void main() {
     final body = await installFrom(_ios);
     expect(body['os_version'], '17.5');
     expect(body, isNot(contains('device_model')));
+  });
+
+  test(
+    'a link click on Android has its version without the device tier',
+    () async {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      final body = await clickFrom(_android);
+      expect(body['os_version'], '14');
+      expect(body, isNot(contains('device_model')));
+      expect(body, isNot(contains('device_id')));
+    },
+  );
+
+  test('a link click on iOS has its version without the device tier', () async {
+    FlutterAdtoImpl.debugIsIOS = true;
+    final body = await clickFrom(_ios);
+    expect(body['os_version'], '17.5');
+    expect(body, isNot(contains('device_model')));
+    expect(body, isNot(contains('device_id')));
   });
 }
 

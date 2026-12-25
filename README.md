@@ -204,7 +204,7 @@ await adto.trackScreenView('product', params: {'id': 42});
 // MaterialApp(navigatorObservers: [AdtoNavigatorObserver()])
 
 await adto.flush();   // send now
-await adto.logout();  // send now, then forget the user
+await adto.logout();  // forget the user, then send what is queued
 ```
 
 An identical `identify` is skipped, and the first one on a new install is the user's signup lead.

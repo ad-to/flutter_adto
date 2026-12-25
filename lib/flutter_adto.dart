@@ -253,7 +253,9 @@ abstract interface class FlutterAdto {
   /// or every 30 seconds).
   Future<void> flush();
 
-  /// Flush queued events and forget the customer identity set by [identify].
+  /// Forget the customer identity set by [identify] and flush queued events.
+  /// The customer is forgotten at once, so an event tracked after this call
+  /// has none, awaited or not; the events already queued keep theirs.
   /// While the saved choice can't be read (see [setEnabled]), the logout is
   /// recorded and applied once it can.
   Future<void> logout();

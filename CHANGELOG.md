@@ -17,6 +17,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the cached settings are now replaced in one step, with their times in UTC.
 - **Without the device tier, the install had no OS version on Android** and a text such as
   `Version 17.5 (Build 21F79)` on iOS. It now sends the plain version (`14`, `17.5`).
+- **Without the device tier, link clicks had no OS version.** They now send the plain version too.
+- **An event tracked right after a `logout()` you did not await still had the old customer**, and
+  an `identify` made then was undone. `logout()` now forgets the customer at once; the events
+  already queued keep theirs and are sent.
+- **The answer to a `getAttributionData()` call made before `setEnabled(false)` could still save
+  its install id, or register the install again** after a later yes. It now does neither.
+- **App settings that arrived after `setEnabled(false)` were saved on the device.** They are not
+  saved now.
 
 ## [1.5.2] - 2026-12-25
 
