@@ -116,6 +116,35 @@ void main() {
     expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm', 'f', null]);
   });
 
+  test('a pending identify that changes the sign-in method or the gender is '
+      'kept, including a change back', () async {
+    await FlutterAdto().initialize(_waiting);
+    for (final (method, gender) in [
+      (AdtoSignInMethod.google, AdtoGender.female),
+      (AdtoSignInMethod.google, AdtoGender.female),
+      (AdtoSignInMethod.google, AdtoGender.male),
+      (AdtoSignInMethod.apple, AdtoGender.male),
+      (AdtoSignInMethod.google, AdtoGender.male),
+      (AdtoSignInMethod.unknown, AdtoGender.male),
+      (AdtoSignInMethod.unknown, AdtoGender.male),
+    ]) {
+      await FlutterAdto().identify(
+        customerId: 'A',
+        gender: gender,
+        signInMethod: method,
+      );
+    }
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h).map((e) => (e['sign_in_method'], e['gender'])), [
+      ('google', 'f'),
+      ('google', 'm'),
+      ('apple', 'm'),
+      ('google', 'm'),
+      (null, 'm'),
+    ]);
+  });
+
   test(
     'switching customers and back while pending keeps each gender',
     () async {

@@ -1808,6 +1808,39 @@ void main() {
     );
   });
 
+  test('a batch taken as an opt-out begins is not sent after a yes given while '
+      'the install is under way', () async {
+    final install = Completer<void>();
+    h.answer = (request) async {
+      if (request.url.path == '/api/v1/app-installs') await install.future;
+      return null;
+    };
+    final init = FlutterAdto().initialize(config);
+    await h.settle();
+    await FlutterAdto().identify(customerId: 'old', email: 'old@example.com');
+    await FlutterAdto().trackEvent('before');
+    // Nothing is awaited: the no begins while the flush is under way.
+    final flush = FlutterAdto().flush();
+    final no = FlutterAdto().setEnabled(false);
+    final yes = FlutterAdto().setEnabled(true);
+    await Future.wait([no, yes]);
+    install.complete();
+    await h.settle();
+    await FlutterAdto().trackEvent('fresh');
+    await FlutterAdto().flush();
+    await h.settle();
+    await Future.wait([init, flush]);
+    expect(
+      [
+        for (final r in h.requests)
+          if (r.url.path == '/api/v1/events')
+            for (final e in (jsonDecode(r.body) as Map)['events'] as List)
+              ((e as Map)['event_name'] ?? e['type'], e['customer_id']),
+      ],
+      [('fresh', null)],
+    );
+  });
+
   test(
     'a batch waiting for the install is not sent once collection is turned off',
     () async {
@@ -2883,6 +2916,19 @@ void main() {
       await h.settle();
     }
 
+    const playFailed = {'status': 'error'};
+
+    /// Relaunch [times] times and return every claim those launches sent.
+    Future<List<Map<String, dynamic>>> claimsOver(int times) async {
+      final all = <Map<String, dynamic>>[];
+      for (var i = 0; i < times; i++) {
+        await h.relaunch();
+        await launch();
+        all.addAll(claims());
+      }
+      return all;
+    }
+
     test(
       "the registration carries another store's referrer, and the installer's "
       'click still upgrades it, once',
@@ -2952,19 +2998,6 @@ void main() {
         expect(claims().single['install_referrer'], click);
       },
     );
-
-    const playFailed = {'status': 'error'};
-
-    /// Relaunch [times] times and return every claim those launches sent.
-    Future<List<Map<String, dynamic>>> claimsOver(int times) async {
-      final all = <Map<String, dynamic>>[];
-      for (var i = 0; i < times; i++) {
-        await h.relaunch();
-        await launch();
-        all.addAll(claims());
-      }
-      return all;
-    }
 
     test('a referrer Play answers with only on later launches is claimed once, '
         'while the store keeps failing', () async {
@@ -3059,6 +3092,62 @@ void main() {
         expect((await claimsOver(3)).single['install_referrer'], ad);
       },
     );
+
+    /// Launch with the referrer read still under way, say no, then let the
+    /// stores answer.
+    Future<void> optOutBeforeTheStoresAnswer(
+      Map<String, Object?> stores,
+    ) async {
+      h.installReferrers = stores;
+      h.installReferrersHold = Completer<void>();
+      await launch(
+        const AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          installReferrerTimeout: Duration(milliseconds: 1),
+        ),
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+      await FlutterAdto().setEnabled(false);
+      h.installReferrersHold!.complete();
+      h.installReferrersHold = null;
+      await h.settle();
+    }
+
+    for (final (answer, stores) in [
+      ('a final answer', {'google_play': play}),
+      (
+        'an answer that is not final',
+        {'google_play': play, 'samsung': samsungFailed},
+      ),
+    ]) {
+      for (final later in [false, true]) {
+        test(
+          '$answer that arrives after a no on ${later ? 'a later' : 'the first'} '
+          'launch is not sent, and is claimed once after a yes',
+          () async {
+            if (later) {
+              h.installReferrers = {'google_play': playFailed};
+              await launch();
+              await h.relaunch();
+            }
+            await optOutBeforeTheStoresAnswer(stores);
+            expect(
+              installs().map((body) => body['install_referrer']),
+              later ? isEmpty : [null],
+            );
+            expect(claims(), isEmpty);
+            await FlutterAdto().setEnabled(true);
+            await h.settle();
+            expect(claims(), isEmpty);
+
+            final after = await claimsOver(3);
+            expect(after.single['install_referrer'], ad);
+          },
+        );
+      }
+    }
 
     test(
       'a sentinel written without referrer_sent counts as nothing sent',
