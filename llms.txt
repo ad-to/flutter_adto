@@ -72,6 +72,8 @@ const AdtoConfig({
 | `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+); no IDFA, no prompt | Advertising Data (developer advertising) | Not applicable |
 | `adId` | The IDFA after ATT, or the GAID, from `advertisingIdProvider` | Device ID used for tracking; the ATT prompt | Advertising ID; the `AD_ID` permission |
 
+Installs and link clicks carry the plain OS version (`17.5`, `14`) whatever `collect` names.
+
 `class AdtoAdvertisingId` is an id as the provider reads it: `id` (`String?`, `null` when limited) and `limited` (`bool`, default `false`: the user limited ad tracking). A limited id is never sent; the install carries `ad_tracking_limited: true` instead.
 
 `typedef AdvertisingIdProvider = Future<AdtoAdvertisingId?> Function();` reads the id; `null` when the platform has none.

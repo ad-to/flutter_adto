@@ -1496,6 +1496,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
           ),
         );
       }
+      osVersion = installOsVersion(
+        isAndroid: _isAndroid,
+        hardwareVersion: osVersion,
+        platformVersion: Platform.operatingSystemVersion,
+      );
 
       // the launching intent's referrer package (Branch
       // initial_referrer) — Android only, best effort.
