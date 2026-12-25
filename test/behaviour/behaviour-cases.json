@@ -1,0 +1,2554 @@
+{
+  "format": 1,
+  "about": "The behaviour every AdTo SDK shares. README.md beside this file describes the format. The original is in flutter_adto; the other SDKs hold an exact copy.",
+  "config": { "api_key": "adto_0123456789abcdef0123456789abcdef", "base_url": "https://api.adto.app", "link_root_domain": "adto.app" },
+  "setups": {
+    "installed": {
+      ".adto_install.json": {
+        "v": 2,
+        "status": "tracked",
+        "install_attempt_id": "attempt-1",
+        "attempt": 1,
+        "created_at": { "$time": "-2d" },
+        "tracked_at": { "$time": "-2d" },
+        "install_id": "install-1",
+        "referrer_claimed": true,
+        "referrer_status": "organic",
+        "referrer_launches": 0,
+        "referrer_sent": false,
+        "asa_claimed": true,
+        "plugin_version": "1.0.0"
+      },
+      ".adto_sdk_state.json": { "install_id": "install-1", "ping_day": { "$day": "0d" } },
+      ".adto_sdk_config.json": {
+        "fetched_at": { "$time": "-1m" },
+        "config": {
+          "app_id": "app-1",
+          "oem_store_referrers": true,
+          "read_clipboard_on_install": false,
+          "link_hosts": ["demo.adto.app"],
+          "username": "demo",
+          "environment": "live",
+          "cache_seconds": 3600
+        }
+      }
+    }
+  },
+  "answers": {
+    "/api/v1/app-installs": { "wire": "install-verdict-organic" },
+    "/api/v1/app-installs/*/claim": {
+      "body": { "matched": false, "type": "organic", "install_id": "install-1", "claim": "unchanged", "claim_reason": "no_signal" }
+    },
+    "/api/v1/sdk-config": {
+      "body": {
+        "app_id": "app-1",
+        "oem_store_referrers": true,
+        "read_clipboard_on_install": false,
+        "link_hosts": ["demo.adto.app"],
+        "username": "demo",
+        "environment": "live",
+        "cache_seconds": 3600
+      }
+    },
+    "/api/v1/resolve/*/*": { "wire": "resolution" },
+    "*": { "body": { "ok": true } }
+  },
+  "referrers": { "stores": { "google_play": { "status": "organic", "installer": true } } },
+  "cases": [
+    {
+      "id": "consent-no-choice",
+      "topic": "consent",
+      "about": "With no saved choice and nothing in the config, collection is on: the first launch registers the install and pings.",
+      "source": [
+        "consent_storage_test.dart: a first install, with nothing saved, collects as before",
+        "sdk_harness_test.dart: enabled (default): the first launch registers the install, signed and identified"
+      ],
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "all_requests": [
+              { "send": "GET /api/v1/sdk-config" },
+              { "send": "POST /api/v1/device-ping" },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1, "install_attempt_id": { "$present": true } } }
+            ],
+            "enabled": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-config-off-then-yes",
+      "topic": "consent",
+      "about": "With enabled false in the config nothing is sent, and calls and links wait. A yes sends each of them once.",
+      "source": [
+        "sdk_harness_test.dart: enabled: false sends nothing: launch link, events, identify, attribution pull, in-app link",
+        "sdk_harness_test.dart: consent given: the install registers, the held events go, the launch link is reported"
+      ],
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "config": { "enabled": false }, "link": "https://demo.adto.app/spring" } },
+        { "track_event": { "name": "first" } },
+        { "identify": { "customer_id": "c1" } },
+        { "track_event": { "name": "second" } },
+        { "flush": {} },
+        { "wait": "60s" },
+        { "expect": { "all_requests": [], "enabled": false, "links": { "a": [{ "slug": "spring", "resolved": false }] } } },
+        { "set_enabled": true },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              { "send": "POST /api/v1/clicks", "body": { "slug": "spring" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } },
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "install_id": "00000002-0000-4000-8000-000000000000",
+                  "events": [
+                    { "event_name": "first", "customer_id": { "$absent": true } },
+                    { "type": "identify", "customer_id": "c1" },
+                    { "event_name": "second", "customer_id": "c1" }
+                  ]
+                }
+              }
+            ],
+            "enabled": true
+          }
+        },
+        { "wait": "60s" },
+        { "expect": { "requests": [], "links": { "a": [] } } }
+      ]
+    },
+    {
+      "id": "consent-saved-yes-beats-config",
+      "topic": "consent",
+      "about": "A saved yes wins over enabled false in the config.",
+      "source": ["sdk_harness_test.dart: the stored choice wins over the config on later launches"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": { "enabled": true, "install_id": "install-1", "ping_day": { "$day": "0d" } },
+          ".adto_event_queue.jsonl": [
+            {
+              "type": "custom",
+              "event_name": "waiting",
+              "client_timestamp": { "$time": "-1h" },
+              "client_event_id": "event-waiting"
+            }
+          ]
+        }
+      },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        {
+          "expect": {
+            "enabled": true,
+            "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "waiting" }] } }]
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-saved-no-clears-leftovers",
+      "topic": "consent",
+      "about": "A saved no wins over the config, and clears what an earlier launch left behind.",
+      "source": [
+        "sdk_harness_test.dart: the stored choice wins over the config on later launches",
+        "sdk_harness_test.dart: an upgrade clears the queue left by an older opted-out SDK"
+      ],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": {
+            "enabled": false,
+            "install_id": "install-1",
+            "customer_id": "c1",
+            "last_identify": "[\"c1\",null,null,null]",
+            "last_open": { "slug": "spring", "opened_at": { "$time": "-1h" } }
+          },
+          ".adto_event_queue.jsonl": [{ "type": "custom", "event_name": "old", "client_timestamp": { "$time": "-1h" }, "client_event_id": "event-old" }]
+        }
+      },
+      "steps": [
+        { "launch": { "config": { "enabled": true } } },
+        { "track_event": { "name": "ignored" } },
+        { "flush": {} },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "all_requests": [],
+            "enabled": false,
+            "files": {
+              ".adto_event_queue.jsonl": [],
+              ".adto_sdk_state.json": {
+                "enabled": false,
+                "customer_id": { "$absent": true },
+                "last_identify": { "$absent": true },
+                "last_open": { "$absent": true }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-no-clears-and-lasts",
+      "topic": "consent",
+      "about": "A no drops queued events and the customer, on disk too, and holds after a relaunch.",
+      "source": ["sdk_harness_test.dart: denial clears pending and in-flight activity on disk and survives restart"],
+      "start": { "setup": "installed", "answers": { "*": { "offline": true } } },
+      "steps": [
+        { "launch": {} },
+        { "identify": { "customer_id": "c1" } },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "type": "identify", "customer_id": "c1" }, { "event_name": "a" }] }
+              }
+            ]
+          }
+        },
+        { "set_enabled": false },
+        {
+          "expect": {
+            "files": {
+              ".adto_event_queue.jsonl": [],
+              ".adto_sdk_state.json": { "enabled": false, "customer_id": { "$absent": true }, "last_identify": { "$absent": true } }
+            }
+          }
+        },
+        { "answers": { "*": null } },
+        { "track_event": { "name": "b" } },
+        { "identify": { "customer_id": "c1" } },
+        { "flush": {} },
+        { "wait": "5m" },
+        { "expect": { "all_requests": [], "enabled": false } },
+        { "close": {} },
+        { "launch": {} },
+        { "track_event": { "name": "c" } },
+        { "flush": {} },
+        { "wait": "60s" },
+        { "expect": { "all_requests": [], "enabled": false, "files": { ".adto_event_queue.jsonl": [] } } }
+      ]
+    },
+    {
+      "id": "consent-no-then-yes",
+      "topic": "consent",
+      "about": "A yes after a no sends nothing from before or during the no, and does not know the old customer or link.",
+      "source": [
+        "sdk_harness_test.dart: revocation forgets the customer, screen and open before fresh events",
+        "state_and_link_order_test.dart: denial drops pending link reports and ignores later ones"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "identify": { "customer_id": "c1" } },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }],
+            "links": { "a": [{ "slug": "spring" }] }
+          }
+        },
+        { "set_enabled": false },
+        { "link": "https://demo.adto.app/summer" },
+        { "track_event": { "name": "during" } },
+        { "expect": { "all_requests": [], "links": { "a": [{ "slug": "summer", "resolved": false }] } } },
+        { "set_enabled": true },
+        { "track_event": { "name": "after" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "after", "customer_id": { "$absent": true }, "open_slug": { "$absent": true } }] }
+              }
+            ],
+            "links": { "a": [] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-no-during-registration",
+      "topic": "consent",
+      "about": "A no while the registration is on its way: the answer is kept, so a later yes does not register again.",
+      "source": ["react-native-adto consent.test.ts: drops a batch waiting for the install even when consent returns before the response"],
+      "start": { "answers": { "/api/v1/app-installs": { "delay": "3s" } } },
+      "steps": [
+        { "launch": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } },
+        { "set_enabled": false },
+        { "wait": "10s" },
+        {
+          "expect": {
+            "all_requests": [],
+            "files": { ".adto_install.json": { "status": "tracked", "install_id": "00000002-0000-4000-8000-000000000000" } }
+          }
+        },
+        { "set_enabled": true },
+        { "wait": "5m" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "consent-no-during-backoff",
+      "topic": "consent",
+      "about": "A no between a failed registration and its second try stops the second try. A yes starts it again with the same attempt id.",
+      "source": ["sdk_harness_test.dart: opting out during install backoff cancels the next POST"],
+      "start": { "answers": { "/api/v1/app-installs": [{ "status": 503 }, {}] } },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1, "install_attempt_id": { "$save": "id" } } }]
+          }
+        },
+        { "set_enabled": false },
+        { "wait": "10m" },
+        { "expect": { "all_requests": [] } },
+        { "set_enabled": true },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "attempt": 2, "install_attempt_id": { "$same": "id" }, "previous_error": "interrupted" }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-no-and-yes-during-referrer-read",
+      "topic": "consent",
+      "about": "A no and a yes at once while the store is asked: the install is registered once.",
+      "source": ["react-native-adto consent.test.ts: registers afresh when consent returns during install reads"],
+      "platforms": ["android"],
+      "start": { "referrers": { "delay": "3s", "stores": { "google_play": { "status": "organic", "installer": true } } } },
+      "steps": [
+        { "launch": {} },
+        { "together": [{ "set_enabled": false }, { "set_enabled": true }] },
+        { "wait": "20s" },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 2, "previous_error": "interrupted" } }],
+            "enabled": true
+          }
+        },
+        { "wait": "5m" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "consent-no-while-batch-waits",
+      "topic": "consent",
+      "about": "A batch that waits for the install id is not sent after a no, also when a yes follows before the install is answered.",
+      "source": [
+        "sdk_harness_test.dart: a batch waiting for the install is not sent once collection is turned off",
+        "sdk_harness_test.dart: a batch taken as an opt-out begins is not sent after a yes given while the install is under way"
+      ],
+      "start": { "answers": { "/api/v1/app-installs": { "delay": "5s" } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "before" } },
+        { "flush": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs" }] } },
+        { "set_enabled": false },
+        { "set_enabled": true },
+        { "track_event": { "name": "after" } },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "install_id": "00000002-0000-4000-8000-000000000000", "events": [{ "event_name": "after" }] }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-no-not-saved",
+      "topic": "consent",
+      "about": "A no that cannot be saved is reported to the app and still holds. While the state file still cannot be written, a yes fails too and changes nothing.",
+      "source": ["consent_storage_test.dart: failed denial retries once, reports an error and stops delivery"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "before" } },
+        { "files": { ".adto_sdk_state.json": { "$write_fails": true } } },
+        { "set_enabled": false, "fails": true },
+        { "track_event": { "name": "during" } },
+        { "flush": {} },
+        { "wait": "60s" },
+        { "expect": { "all_requests": [], "enabled": false } },
+        { "set_enabled": true, "fails": true },
+        { "expect": { "all_requests": [], "enabled": false } },
+        { "files": { ".adto_sdk_state.json": { "$write_fails": false } } },
+        { "set_enabled": false },
+        { "set_enabled": true },
+        { "track_event": { "name": "after" } },
+        { "flush": {} },
+        {
+          "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "after" }] } }], "enabled": true }
+        }
+      ]
+    },
+    {
+      "id": "consent-empty-file",
+      "topic": "consent",
+      "about": "An empty state file names no choice: nothing is sent and nothing on the phone changes, on every launch.",
+      "source": [
+        "consent_storage_test.dart: an empty file stays off, and says so on every start",
+        "consent_storage_test.dart: a damaged file ($name): nothing sent, saved data left as it was"
+      ],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": { "$text": "" },
+          ".adto_event_queue.jsonl": [{ "type": "custom", "event_name": "old", "client_timestamp": { "$time": "-1h" }, "client_event_id": "event-old" }]
+        }
+      },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "track_event": { "name": "ignored" } },
+        { "flush": {} },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "all_requests": [],
+            "enabled": false,
+            "files": { ".adto_sdk_state.json": { "$text": "" }, ".adto_event_queue.jsonl": [{ "event_name": "old" }] }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "background": {} },
+        { "foreground": {} },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "all_requests": [],
+            "enabled": false,
+            "files": { ".adto_sdk_state.json": { "$text": "" }, ".adto_event_queue.jsonl": [{ "event_name": "old" }] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-cut-short-no",
+      "topic": "consent",
+      "about": "A state file cut short that still names a no is a no.",
+      "source": ["consent_storage_test.dart: a truncated file that keeps a no ($name) is a denial"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": { "$text": "{\"enabled\":false,\"customer_id\":\"c" },
+          ".adto_event_queue.jsonl": [{ "type": "custom", "event_name": "old", "client_timestamp": { "$time": "-1h" }, "client_event_id": "event-old" }]
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "all_requests": [],
+            "enabled": false,
+            "files": { ".adto_event_queue.jsonl": [], ".adto_sdk_state.json": { "enabled": false } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-unreadable-then-yes-read",
+      "topic": "consent",
+      "about": "A choice that cannot be read holds everything back. Coming back to the app reads it again, and a saved yes starts collection.",
+      "source": [
+        "consent_storage_test.dart: a read error: nothing sent, saved data left as it was",
+        "consent_storage_test.dart: coming back reads again: a saved yes starts collecting"
+      ],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": { "$unreadable": true },
+          ".adto_event_queue.jsonl": [{ "type": "custom", "event_name": "old", "client_timestamp": { "$time": "-1h" }, "client_event_id": "event-old" }]
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "ignored" } },
+        { "flush": {} },
+        { "wait": "60s" },
+        { "expect": { "all_requests": [], "enabled": false, "files": { ".adto_event_queue.jsonl": [{ "event_name": "old" }] } } },
+        { "background": {} },
+        { "files": { ".adto_sdk_state.json": { "enabled": true, "install_id": "install-1", "ping_day": { "$day": "0d" } } } },
+        { "foreground": {} },
+        {
+          "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "old" }] } }], "enabled": true }
+        }
+      ]
+    },
+    {
+      "id": "consent-unreadable-yes",
+      "topic": "consent",
+      "about": "A yes over a choice that cannot be read deletes the events from before it.",
+      "source": ["consent_storage_test.dart: setEnabled(true) sends new events and nothing from before"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": { "$unreadable": true },
+          ".adto_event_queue.jsonl": [{ "type": "custom", "event_name": "old", "client_timestamp": { "$time": "-1h" }, "client_event_id": "event-old" }]
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "set_enabled": true },
+        { "track_event": { "name": "new" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "new" }] } }],
+            "enabled": true,
+            "files": { ".adto_sdk_state.json": { "enabled": true } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-unreadable-logout",
+      "topic": "consent",
+      "about": "A logout while the state cannot be read is remembered: the next launch that reads it has no customer.",
+      "source": ["consent_storage_test.dart: a logout while unreadable is applied at the next readable start"],
+      "start": { "setup": "installed", "files": { ".adto_sdk_state.json": { "$unreadable": true } } },
+      "steps": [
+        { "launch": {} },
+        { "logout": {} },
+        { "close": {} },
+        {
+          "files": {
+            ".adto_sdk_state.json": { "enabled": true, "install_id": "install-1", "customer_id": "c1", "ping_day": { "$day": "0d" } }
+          }
+        },
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a", "customer_id": { "$absent": true } }] } }],
+            "files": { ".adto_sdk_state.json": { "customer_id": { "$absent": true } }, ".adto_logout.json": { "$absent": true } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "early-events",
+      "topic": "early calls",
+      "about": "Events and an identify made while the first launch waits for its settings go out after the install, in order.",
+      "source": [
+        "sdk_harness_test.dart: the first launch reads the app settings before registering; later launches use the cache",
+        "sdk_harness_test.dart: an event batch with no install id waits for the install try in flight, and carries its id"
+      ],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "1s" } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "identify": { "customer_id": "c1" } },
+        { "track_event": { "name": "b" } },
+        { "expect": { "requests": [] } },
+        { "wait": "1s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "install_id": "00000002-0000-4000-8000-000000000000",
+                  "events": [
+                    { "event_name": "a", "customer_id": { "$absent": true } },
+                    { "type": "identify", "customer_id": "c1" },
+                    { "event_name": "b", "customer_id": "c1" }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "early-no",
+      "topic": "early calls",
+      "about": "A no while the first launch waits for its settings: no install, no ping, no event.",
+      "source": ["sdk_harness_test.dart: setEnabled(false) persisted: no request at all, then enabling registers the install"],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "1s" } } },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "track_event": { "name": "a" } },
+        { "expect": { "all_requests": [{ "send": "GET /api/v1/sdk-config" }] } },
+        { "set_enabled": false },
+        { "wait": "5m" },
+        { "expect": { "all_requests": [], "enabled": false } }
+      ]
+    },
+    {
+      "id": "early-link",
+      "topic": "early calls",
+      "about": "A link that arrives while the first launch waits for its settings is delivered and reported.",
+      "source": ["sdk_harness_test.dart: a link that arrives while the first launch loads its settings is delivered"],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "1s" } } },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": {} },
+        { "link": "https://demo.adto.app/summer" },
+        { "wait": "1s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs" },
+              { "send": "POST /api/v1/clicks", "body": { "slug": "summer" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "summer" } }
+            ],
+            "links": { "a": [{ "slug": "summer" }] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "early-initial-link",
+      "topic": "early calls",
+      "about": "A launch link the app asks for while the first launch waits for its settings is returned, and still reaches the listener that was there first.",
+      "source": ["sdk_harness_test.dart: a launch link read while resolving is not held afterwards"],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "1s" } } },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "initial_link": { "as": "mine" } },
+        { "wait": "5s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs" },
+              { "send": "POST /api/v1/clicks", "body": { "slug": "spring" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } }
+            ],
+            "returned": { "mine": { "slug": "spring" } },
+            "links": { "a": [{ "slug": "spring" }] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "early-slow-settings",
+      "topic": "early calls",
+      "about": "The first launch waits up to 2.5 seconds for its settings, then registers without them. A later answer is still kept.",
+      "source": [
+        "sdk_harness_test.dart: a slow first-launch settings read does not hold start-up; its answer is still cached",
+        "sdk_harness_test.dart: the first launch waits for a settings answer as slow as a cold connection"
+      ],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "4s" } } },
+      "steps": [
+        { "launch": {} },
+        { "wait": "2s" },
+        { "expect": { "requests": [] } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs" }] } },
+        { "wait": "2s" },
+        { "expect": { "files": { ".adto_sdk_config.json": { "config": { "username": "demo" } } } } },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "all_requests": [] } }
+      ]
+    },
+    {
+      "id": "early-calls-same-turn",
+      "topic": "early calls",
+      "about": "Calls made right after the start, before it has read the saved choice, keep their order: a logout never swaps with the event after it.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Flutter and React Native refuse a call made before initialize has read the saved choice; a native app cannot wait for that.",
+      "steps": [
+        {
+          "together": [
+            { "launch": {} },
+            { "identify": { "customer_id": "c1" } },
+            { "track_event": { "name": "a" } },
+            { "logout": {} },
+            { "track_event": { "name": "b" } }
+          ]
+        },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs" },
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "install_id": "00000002-0000-4000-8000-000000000000",
+                  "events": [
+                    { "type": "identify", "customer_id": "c1" },
+                    { "event_name": "a", "customer_id": "c1" },
+                    { "event_name": "b", "customer_id": { "$absent": true } }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "early-calls-saved-no",
+      "topic": "early calls",
+      "about": "Calls made before a saved no was read are dropped.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Flutter and React Native refuse a call made before initialize has read the saved choice; a native app cannot wait for that.",
+      "start": { "setup": "installed", "files": { ".adto_sdk_state.json": { "enabled": false, "install_id": "install-1" } } },
+      "steps": [
+        {
+          "together": [
+            { "launch": {} },
+            { "identify": { "customer_id": "c1" } },
+            { "track_event": { "name": "a" } },
+            { "link": "https://demo.adto.app/spring" }
+          ]
+        },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "all_requests": [],
+            "enabled": false,
+            "files": { ".adto_event_queue.jsonl": [], ".adto_sdk_state.json": { "enabled": false, "customer_id": { "$absent": true } } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "early-no-same-turn",
+      "topic": "early calls",
+      "about": "A no right after the start, before anything was sent: no request at all.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Flutter and React Native refuse a call made before initialize has read the saved choice; a native app cannot wait for that.",
+      "steps": [
+        { "together": [{ "launch": {} }, { "set_enabled": false }] },
+        { "wait": "60s" },
+        { "expect": { "all_requests": [], "enabled": false, "files": { ".adto_sdk_state.json": { "enabled": false } } } }
+      ]
+    },
+    {
+      "id": "install-once",
+      "topic": "install",
+      "about": "The install is registered on the first launch only, and its verdict reaches the app once.",
+      "source": [
+        "sdk_harness_test.dart: enabled (default): the first launch registers the install, signed and identified",
+        "react-native-adto sdk.test.ts: a later launch does not register again"
+      ],
+      "steps": [
+        { "listen": { "installs": "v" } },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }],
+            "installs": { "v": [{ "matched": false, "install_id": "00000002-0000-4000-8000-000000000000" }] },
+            "files": { ".adto_install.json": { "status": "tracked", "install_id": "00000002-0000-4000-8000-000000000000" } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [] } },
+        { "close": {} },
+        { "wait": "3d" },
+        { "launch": {} },
+        { "background": {} },
+        { "wait": "1h" },
+        { "foreground": {} },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "install-offline-retry",
+      "topic": "install",
+      "about": "Without a connection the install is tried again after 30 seconds, with the same attempt id and the reason of the failure.",
+      "source": ["sdk_harness_test.dart: an install that failed at launch is retried a little later, and says why the first try failed"],
+      "start": { "answers": { "/api/v1/app-installs": { "offline": true } } },
+      "steps": [
+        { "launch": {} },
+        { "wait": "5s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "attempt": 1, "install_attempt_id": { "$save": "id" }, "previous_error": { "$absent": true } }
+              },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1, "install_attempt_id": { "$same": "id" } } }
+            ]
+          }
+        },
+        { "answers": { "/api/v1/app-installs": null } },
+        { "wait": "20s" },
+        { "expect": { "requests": [] } },
+        { "wait": "10s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "attempt": 2, "install_attempt_id": { "$same": "id" }, "previous_error": "connection" }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "install-offline-foreground",
+      "topic": "install",
+      "about": "After a failed connection, coming back to the app starts the install at once instead of at the next timed retry.",
+      "source": ["sdk_harness_test.dart: coming back to the app starts an install that had no connection again"],
+      "start": { "answers": { "/api/v1/app-installs": { "offline": true } } },
+      "steps": [
+        { "launch": {} },
+        { "wait": "40s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 2 } },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 2 } }
+            ]
+          }
+        },
+        { "answers": { "/api/v1/app-installs": null } },
+        { "background": {} },
+        { "foreground": {} },
+        { "expect": { "requests": [] } },
+        { "wait": "40s" },
+        { "background": {} },
+        { "foreground": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 3 } }] } }
+      ]
+    },
+    {
+      "id": "install-refused-keeps-waiting",
+      "topic": "install",
+      "about": "After a 503, coming back to the app does not start the install early.",
+      "source": ["sdk_harness_test.dart: an install the server refused keeps its back-off when a batch goes through or the app comes back"],
+      "start": { "answers": { "/api/v1/app-installs": { "status": 503 } } },
+      "steps": [
+        { "launch": {} },
+        { "wait": "40s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 2 } },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 2 } }
+            ]
+          }
+        },
+        { "answers": { "/api/v1/app-installs": null } },
+        { "wait": "60s" },
+        { "background": {} },
+        { "foreground": {} },
+        { "expect": { "requests": [] } },
+        { "wait": "60s" },
+        {
+          "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 3, "previous_error": "http_503" } }] }
+        }
+      ]
+    },
+    {
+      "id": "install-retry-after",
+      "topic": "install",
+      "about": "A Retry-After longer than the next wait is followed.",
+      "source": ["sdk_harness_test.dart: a Retry-After longer than the next wait is honoured"],
+      "start": { "answers": { "/api/v1/app-installs": [{ "status": 503, "headers": { "retry-after": "300" } }, {}] } },
+      "steps": [
+        { "launch": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } },
+        { "wait": "299s" },
+        { "expect": { "requests": [] } },
+        { "wait": "2s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 2 } }] } }
+      ]
+    },
+    {
+      "id": "install-400-next-launch",
+      "topic": "install",
+      "about": "An install refused with a 400 is not tried again in this session, but at the next launch.",
+      "source": ["sdk_harness_test.dart: a refusal the same request would meet again waits for the next launch"],
+      "start": {
+        "answers": {
+          "/api/v1/app-installs": { "status": 400, "body": { "error": { "code": "invalid_request", "message": "bad", "request_id": "r" } } }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1, "install_attempt_id": { "$save": "id" } } }]
+          }
+        },
+        { "answers": { "/api/v1/app-installs": null } },
+        { "wait": "30m" },
+        { "background": {} },
+        { "foreground": {} },
+        { "expect": { "requests": [] } },
+        { "close": {} },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "attempt": 2, "install_attempt_id": { "$same": "id" }, "previous_error": "http_400:invalid_request" }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "install-app-closed",
+      "topic": "install",
+      "about": "The app is closed before the answer. The next launch waits until that try has surely ended, then sends it again with the same attempt id.",
+      "source": ["sdk_harness_test.dart: a try the app was closed during is reported as interrupted at the next launch"],
+      "start": {
+        "answers": {
+          "/api/v1/app-installs": [
+            { "delay": "5s" },
+            {
+              "body": { "matched": false, "type": "organic", "install_id": "00000002-0000-4000-8000-000000000000", "replayed": true }
+            }
+          ]
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1, "install_attempt_id": { "$save": "id" } } }]
+          }
+        },
+        { "wait": "2s" },
+        { "close": {} },
+        { "wait": "10s" },
+        { "launch": {} },
+        { "expect": { "requests": [] } },
+        { "wait": "80s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "attempt": 2, "install_attempt_id": { "$same": "id" }, "previous_error": "interrupted" }
+              }
+            ],
+            "files": { ".adto_install.json": { "status": "tracked" } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "install-lost-by-server",
+      "topic": "install",
+      "about": "When the server no longer knows the install, it is registered once more as a reinstall that names the lost one.",
+      "source": ["sdk_harness_test.dart: an install the server lost is registered again with recovered_from"],
+      "start": { "setup": "installed", "answers": { "/api/v1/events": { "body": { "accepted": 1, "action": "reregister" } } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/events", "body": { "install_id": "install-1", "events": [{ "event_name": "a" }] } },
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": {
+                  "attempt": 1,
+                  "recovered_from": "install-1",
+                  "install_state": "reinstall",
+                  "install_attempt_id": { "$not": "attempt-1" }
+                }
+              }
+            ]
+          }
+        },
+        { "answers": { "/api/v1/events": null } },
+        { "track_event": { "name": "b" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "install_id": "00000002-0000-4000-8000-000000000000", "events": [{ "event_name": "b" }] }
+              }
+            ]
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "install-lost-across-a-no",
+      "topic": "install",
+      "about": "The server says it lost the install in an answer to a batch from before a no and a yes: that answer starts nothing.",
+      "source": ["sdk_harness_test.dart: an install the server lost is registered again with recovered_from"],
+      "start": {
+        "setup": "installed",
+        "answers": { "/api/v1/events": { "body": { "accepted": 1, "action": "reregister" }, "delay": "5s" } }
+      },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }] } },
+        { "set_enabled": false },
+        { "set_enabled": true },
+        { "wait": "6s" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "install-given-up-after-14-days",
+      "topic": "install",
+      "about": "An install that is 14 days old and still not registered is given up.",
+      "source": ["install_state_store_test.dart: failed tries are retried however many there are, until the install is 14 days old"],
+      "start": {
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "failed",
+            "install_attempt_id": "attempt-1",
+            "attempt": 9,
+            "created_at": { "$time": "-14d" },
+            "referrer_claimed": true,
+            "referrer_status": "organic",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0",
+            "last_error": "timeout"
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "wait": "60s" },
+        { "expect": { "requests": [], "files": { ".adto_install.json": { "status": "abandoned" } } } }
+      ]
+    },
+    {
+      "id": "install-13-days-tried-again",
+      "topic": "install",
+      "about": "An install an older version gave up on is tried again while it is younger than 14 days.",
+      "source": ["sdk_harness_test.dart: an install the previous SDK gave up on is registered again while it is younger than 14 days"],
+      "start": {
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "abandoned",
+            "install_attempt_id": "attempt-1",
+            "attempt": 10,
+            "created_at": { "$time": "-13d" },
+            "referrer_claimed": true,
+            "referrer_status": "organic",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0",
+            "last_error": "timeout"
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 11, "install_attempt_id": "attempt-1" } }],
+            "files": { ".adto_install.json": { "status": "tracked" } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "referrer-with-the-install",
+      "topic": "referrers",
+      "about": "A referrer the store gives goes with the registration, and the store is not asked again.",
+      "source": ["sdk_harness_test.dart: the registration carries another store's referrer, and the installer's "],
+      "platforms": ["android"],
+      "start": {
+        "referrers": {
+          "stores": {
+            "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "install_begin_ts": 2000, "installer": true }
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "install_referrer": "adto_click=abcdefgh1234", "referrer_store": "google_play", "referrer_status": "ok" }
+              }
+            ],
+            "referrer_reads": 1,
+            "files": { ".adto_install.json": { "referrer_claimed": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 0 } }
+      ]
+    },
+    {
+      "id": "referrer-click-beats-none",
+      "topic": "referrers",
+      "about": "A referrer that names a click wins over a newer one that names none.",
+      "source": ["install_referrer_service_test.dart: a referrer that names the click beats a later one that does not, from either side"],
+      "platforms": ["android"],
+      "start": {
+        "referrers": {
+          "stores": {
+            "google_play": { "status": "ok", "referrer": "utm_source=mail", "install_begin_ts": 2000 },
+            "samsung": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "install_begin_ts": 1000 }
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "install_referrer": "adto_click=abcdefgh1234", "referrer_store": "samsung" }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "referrer-sent-then-click",
+      "topic": "referrers",
+      "about": "While the installer's store does not answer, another store's referrer goes once, under the installer's status. The click the store names later is claimed.",
+      "source": [
+        "sdk_harness_test.dart: the registration carries another store's referrer, and the installer's ",
+        "sdk_harness_test.dart: after a claim under the store's status, its click is still claimed"
+      ],
+      "platforms": ["android"],
+      "start": {
+        "referrers": {
+          "stores": {
+            "samsung": { "status": "timeout", "installer": true },
+            "google_play": { "status": "ok", "referrer": "utm_source=mail", "install_begin_ts": 2000 }
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "install_referrer": "utm_source=mail", "referrer_store": "google_play", "referrer_status": "timeout" }
+              }
+            ],
+            "referrer_reads": 1,
+            "files": { ".adto_install.json": { "referrer_claimed": false, "referrer_sent": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } },
+        { "close": {} },
+        {
+          "referrers": {
+            "stores": {
+              "samsung": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true },
+              "google_play": { "status": "ok", "referrer": "utm_source=mail", "install_begin_ts": 2000 }
+            }
+          }
+        },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs/00000002-0000-4000-8000-000000000000/claim",
+                "body": {
+                  "claim_source": "late_referrer",
+                  "install_referrer": "adto_click=abcdefgh1234",
+                  "referrer_store": "samsung",
+                  "referrer_status": "ok"
+                }
+              }
+            ],
+            "files": { ".adto_install.json": { "referrer_claimed": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 0 } }
+      ]
+    },
+    {
+      "id": "referrer-five-later-reads",
+      "topic": "referrers",
+      "about": "A store that never answers is asked on five later launches, then no more.",
+      "source": ["sdk_harness_test.dart: a store that never answers is read on five later launches"],
+      "platforms": ["android"],
+      "start": { "referrers": { "stores": { "samsung": { "status": "timeout", "installer": true } } } },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "referrer_status": "timeout", "install_referrer": { "$absent": true } }
+              }
+            ],
+            "referrer_reads": 1
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 0 } }
+      ]
+    },
+    {
+      "id": "referrer-late-first-one",
+      "topic": "referrers",
+      "about": "The server has no referrer yet: another store's referrer is claimed on a later launch, once, though the installer's store still fails.",
+      "source": [
+        "sdk_harness_test.dart: a referrer Play answers with only on later launches is claimed once, while the store keeps failing"
+      ],
+      "platforms": ["android"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "tracked",
+            "install_attempt_id": "attempt-1",
+            "attempt": 1,
+            "created_at": { "$time": "-2d" },
+            "tracked_at": { "$time": "-2d" },
+            "install_id": "install-1",
+            "referrer_claimed": false,
+            "referrer_status": "timeout",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0"
+          }
+        },
+        "referrers": {
+          "stores": {
+            "samsung": { "status": "timeout", "installer": true },
+            "google_play": { "status": "ok", "referrer": "utm_source=mail", "install_begin_ts": 2000 }
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs/install-1/claim",
+                "body": { "install_referrer": "utm_source=mail", "referrer_status": "timeout" }
+              }
+            ],
+            "files": { ".adto_install.json": { "referrer_claimed": false, "referrer_sent": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 1 } }
+      ]
+    },
+    {
+      "id": "referrer-after-the-install",
+      "topic": "referrers",
+      "about": "A referrer that comes after the registration has left is claimed in the same session.",
+      "source": ["sdk_harness_test.dart: a referrer read after the registration left is sent, and the store is still asked again"],
+      "platforms": ["android"],
+      "start": {
+        "referrers": {
+          "delay": "8s",
+          "stores": { "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true } }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "wait": "4s" },
+        { "expect": { "requests": [] } },
+        { "wait": "2s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs",
+                "body": { "referrer_status": "timeout", "install_referrer": { "$absent": true } }
+              }
+            ]
+          }
+        },
+        { "wait": "2s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs/00000002-0000-4000-8000-000000000000/claim",
+                "body": { "install_referrer": "adto_click=abcdefgh1234", "referrer_status": "ok" }
+              }
+            ],
+            "files": { ".adto_install.json": { "referrer_claimed": true } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "referrer-claim-offline",
+      "topic": "referrers",
+      "about": "A late claim that fails without a connection is sent by the next launch, once.",
+      "source": ["sdk_harness_test.dart: a late claim that fails on the network is sent by the next launch, once"],
+      "platforms": ["android"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "tracked",
+            "install_attempt_id": "attempt-1",
+            "attempt": 1,
+            "created_at": { "$time": "-2d" },
+            "tracked_at": { "$time": "-2d" },
+            "install_id": "install-1",
+            "referrer_claimed": false,
+            "referrer_status": "timeout",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0"
+          }
+        },
+        "referrers": { "stores": { "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true } } },
+        "answers": { "/api/v1/app-installs/*/claim": { "offline": true } }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }],
+            "files": { ".adto_install.json": { "referrer_claimed": false } }
+          }
+        },
+        { "close": {} },
+        { "answers": { "/api/v1/app-installs/*/claim": null } },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }],
+            "files": { ".adto_install.json": { "referrer_claimed": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 0 } }
+      ]
+    },
+    {
+      "id": "referrer-replayed-registration",
+      "topic": "referrers",
+      "about": "On a replayed registration the server kept the first try's referrer, so this one is claimed at the next launch, once.",
+      "source": [
+        "sdk_harness_test.dart: a referrer on a registration the server replayed is claimed once: the server kept the first try, which may have had none"
+      ],
+      "platforms": ["android"],
+      "start": {
+        "referrers": {
+          "stores": {
+            "samsung": { "status": "timeout", "installer": true },
+            "google_play": { "status": "ok", "referrer": "utm_source=mail", "install_begin_ts": 2000 }
+          }
+        },
+        "answers": {
+          "/api/v1/app-installs": {
+            "body": { "matched": false, "type": "organic", "install_id": "00000002-0000-4000-8000-000000000000", "replayed": true }
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs", "body": { "install_referrer": "utm_source=mail" } }],
+            "files": { ".adto_install.json": { "referrer_sent": false } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/app-installs/00000002-0000-4000-8000-000000000000/claim",
+                "body": { "install_referrer": "utm_source=mail", "referrer_status": "timeout" }
+              }
+            ]
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "link-launch-delivered-twice",
+      "topic": "links",
+      "about": "A launch link the system hands over twice counts and is delivered once.",
+      "source": [
+        "sdk_harness_test.dart: is one click, one open and one onLinkClick when the replay comes first",
+        "react-native-adto sdk.test.ts: the cold-start link is processed once, however often it arrives"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring", "link_twice": true } },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }],
+            "links": { "a": [{ "slug": "spring" }] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "link-waits-for-first-listener",
+      "topic": "links",
+      "about": "A link nobody listens for waits up to 60 seconds and goes to the first listener only.",
+      "source": [
+        "sdk_harness_test.dart: the first late listener gets the launch link, once",
+        "sdk_harness_test.dart: a held link is still delivered just before 60 seconds"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "expect": { "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }] } },
+        { "wait": "59999ms" },
+        { "listen": { "links": "a" } },
+        { "listen": { "links": "b" } },
+        { "expect": { "requests": [], "links": { "a": [{ "slug": "spring" }], "b": [] } } }
+      ]
+    },
+    {
+      "id": "link-expires-after-60-seconds",
+      "topic": "links",
+      "about": "After 60 seconds the waiting link is gone.",
+      "source": ["sdk_harness_test.dart: a held link expires at 60 seconds"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "expect": { "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }] } },
+        { "wait": "60s" },
+        { "listen": { "links": "a" } },
+        { "expect": { "links": { "a": [] } } }
+      ]
+    },
+    {
+      "id": "link-newest-waits",
+      "topic": "links",
+      "about": "Only the newest link waits, also when an older one takes longer to look up.",
+      "source": ["sdk_harness_test.dart: a launch link still resolving does not replace a later tap"],
+      "start": { "setup": "installed", "answers": { "/api/v1/resolve/demo/spring": { "delay": "3s" } } },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "link": "https://demo.adto.app/summer" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks", "body": { "slug": "spring" } },
+              { "send": "POST /api/v1/clicks", "body": { "slug": "summer" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "summer" } }
+            ]
+          }
+        },
+        { "wait": "3s" },
+        { "listen": { "links": "a" } },
+        { "expect": { "links": { "a": [{ "slug": "summer" }] } } }
+      ]
+    },
+    {
+      "id": "link-delivered-in-order",
+      "topic": "links",
+      "about": "A listener gets links in the order they arrived, also when the first takes longer to look up.",
+      "source": ["sdk_harness_test.dart: held links follow the launch link even if it resolves last"],
+      "start": { "setup": "installed", "answers": { "/api/v1/resolve/demo/spring": { "delay": "3s" } } },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "link": "https://demo.adto.app/summer" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks" },
+              { "send": "POST /api/v1/clicks" },
+              { "send": "POST /api/v1/app-opens" },
+              { "send": "POST /api/v1/app-opens" }
+            ],
+            "links": { "a": [] }
+          }
+        },
+        { "wait": "3s" },
+        { "expect": { "links": { "a": [{ "slug": "spring" }, { "slug": "summer" }] } } }
+      ]
+    },
+    {
+      "id": "link-same-url-again",
+      "topic": "links",
+      "about": "The same link within 10 seconds is one open. After that it is a new one.",
+      "source": ["sdk_harness_test.dart: a later tap on the same URL is a new click"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "wait": "5s" },
+        { "link": "https://demo.adto.app/spring" },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }],
+            "links": { "a": [{ "slug": "spring" }] }
+          }
+        },
+        { "wait": "6s" },
+        { "link": "https://demo.adto.app/spring" },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }],
+            "links": { "a": [{ "slug": "spring" }] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "link-slow-details",
+      "topic": "links",
+      "about": "A link whose details take long is delivered without them after 4 seconds. Its click and open do not wait.",
+      "source": ["sdk_harness_test.dart: reaches onLinkClick without a resolution after 4 seconds"],
+      "start": { "setup": "installed", "answers": { "/api/v1/resolve/demo/spring": { "delay": "20s" } } },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        {
+          "expect": { "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }], "links": { "a": [] } }
+        },
+        { "wait": "2s" },
+        { "expect": { "links": { "a": [] } } },
+        { "wait": "2s" },
+        { "expect": { "links": { "a": [{ "slug": "spring", "resolved": false }] } } }
+      ]
+    },
+    {
+      "id": "link-does-not-hold-the-start",
+      "topic": "links",
+      "about": "A link whose details take long does not hold back the rest of the start, such as a late referrer.",
+      "source": ["sdk_harness_test.dart: does not hold initialize(); the click still reaches onLinkClick resolved"],
+      "platforms": ["android"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "tracked",
+            "install_attempt_id": "attempt-1",
+            "attempt": 1,
+            "created_at": { "$time": "-2d" },
+            "tracked_at": { "$time": "-2d" },
+            "install_id": "install-1",
+            "referrer_claimed": false,
+            "referrer_status": "timeout",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0"
+          }
+        },
+        "referrers": { "stores": { "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true } } },
+        "answers": { "/api/v1/resolve/demo/spring": { "delay": "20s" } }
+      },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks" },
+              { "send": "POST /api/v1/app-opens" },
+              { "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "link-parked-before-consent",
+      "topic": "links",
+      "about": "A link that arrives before the first choice is delivered at once and reported after a yes. It is not delivered again.",
+      "source": ["sdk_harness_test.dart: replaying a parked report does not route its link again"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": { "config": { "enabled": false }, "link": "https://demo.adto.app/spring" } },
+        { "listen": { "links": "a" } },
+        { "expect": { "all_requests": [], "links": { "a": [{ "slug": "spring", "resolved": false }] } } },
+        { "set_enabled": true },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks", "body": { "slug": "spring" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } }
+            ]
+          }
+        },
+        { "listen": { "links": "b" } },
+        { "expect": { "links": { "a": [], "b": [] } } }
+      ]
+    },
+    {
+      "id": "link-inside-the-app",
+      "topic": "links",
+      "about": "A link tapped inside the app (handleUrl) is an open and not a click, and reaches the listener once.",
+      "source": ["sdk_harness_test.dart: handleUrl routes an in-app link once, as an open and not a click"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": {} },
+        { "handle_url": { "url": "https://demo.adto.app/spring", "as": "r" } },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } }],
+            "links": { "a": [{ "slug": "spring", "in_app": true }] },
+            "returned": { "r": { "slug": "spring", "in_app": true } }
+          }
+        },
+        { "handle_url": { "url": "https://example.org/page", "as": "other" } },
+        { "expect": { "requests": [], "returned": { "other": null } } }
+      ]
+    },
+    {
+      "id": "link-read-by-the-app",
+      "topic": "links",
+      "about": "A launch link the app read itself does not go to a later listener.",
+      "source": ["sdk_harness_test.dart: getInitialLink consumes the held click only once"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        { "initial_link": { "as": "r" } },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/clicks" }, { "send": "POST /api/v1/app-opens" }],
+            "returned": { "r": { "slug": "spring" } }
+          }
+        },
+        { "listen": { "links": "a" } },
+        { "expect": { "links": { "a": [] } } }
+      ]
+    },
+    {
+      "id": "link-from-recents",
+      "topic": "links",
+      "about": "An app opened from the list of recent apps gets its old link again: not a new open.",
+      "source": ["sdk_harness_test.dart: a launch from recents is not held for a late listener"],
+      "platforms": ["android"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring", "from_recents": true } },
+        { "wait": "5s" },
+        { "expect": { "requests": [], "links": { "a": [] } } }
+      ]
+    },
+    {
+      "id": "link-sign-in-callback",
+      "topic": "links",
+      "about": "A link that carries a sign-in token is neither reported nor delivered.",
+      "source": [
+        "sdk_harness_test.dart: errors and sensitive links do not replace a held click",
+        "react-native-adto sdk.test.ts: an auth callback is neither reported nor emitted"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "listen": { "links": "a" } },
+        { "launch": { "link": "https://demo.adto.app/spring?access_token=secret" } },
+        { "link": "https://demo.adto.app/summer#id_token=secret" },
+        { "handle_url": { "url": "https://demo.adto.app/winter?access_token=secret", "as": "r" } },
+        { "wait": "5s" },
+        { "expect": { "all_requests": [], "links": { "a": [] }, "returned": { "r": null } } }
+      ]
+    },
+    {
+      "id": "identify-repeat",
+      "topic": "identify",
+      "about": "The same identify is sent once, over launches too. Another sign-in method is sent.",
+      "source": [
+        "sdk_harness_test.dart: a changed sign-in method is sent, a repeated one is skipped",
+        "sdk_harness_test.dart: an identify an earlier version stored is still the last one"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "identify": { "customer_id": "c1", "name": "Ana", "sign_in_method": "google" } },
+        { "identify": { "customer_id": "c1", "name": "Ana", "sign_in_method": "google" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "type": "identify", "customer_id": "c1", "name": "Ana", "sign_in_method": "google" }] }
+              }
+            ]
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "identify": { "customer_id": "c1", "name": "Ana", "sign_in_method": "google" } },
+        { "flush": {} },
+        { "expect": { "requests": [] } },
+        { "identify": { "customer_id": "c1", "name": "Ana", "sign_in_method": "apple" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "type": "identify", "customer_id": "c1", "sign_in_method": "apple" }] }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "identify-gender",
+      "topic": "identify",
+      "about": "A gender is sent as f or m. The same one is not sent again, another one is.",
+      "source": [
+        "sdk_harness_test.dart: the event carries the gender as f or m, and none without one",
+        "sdk_harness_test.dart: a repeat identify with the same gender is skipped; a changed one is sent"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "identify": { "customer_id": "c1", "gender": "female" } },
+        { "identify": { "customer_id": "c1", "gender": "female" } },
+        { "identify": { "customer_id": "c1", "gender": "male" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "events": [
+                    { "type": "identify", "customer_id": "c1", "gender": "f" },
+                    { "type": "identify", "customer_id": "c1", "gender": "m" }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "identify-unknown-method",
+      "topic": "identify",
+      "about": "An unknown sign-in method is not sent and counts as none, also against what an older version saved.",
+      "source": [
+        "sdk_harness_test.dart: an unknown sign-in method leaves the event and the stored key as they were",
+        "sdk_harness_test.dart: an identify stored before sign-in methods is not sent again, one with a method is"
+      ],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_sdk_state.json": {
+            "install_id": "install-1",
+            "ping_day": { "$day": "0d" },
+            "customer_id": "c1",
+            "last_identify": "[\"c1\",null,null,null]"
+          }
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "identify": { "customer_id": "c1", "sign_in_method": "unknown" } },
+        { "flush": {} },
+        { "expect": { "requests": [] } },
+        { "identify": { "customer_id": "c2", "sign_in_method": "unknown" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "type": "identify", "customer_id": "c2", "sign_in_method": { "$absent": true } }] }
+              }
+            ]
+          }
+        },
+        { "identify": { "customer_id": "c2", "sign_in_method": "email" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "type": "identify", "customer_id": "c2", "sign_in_method": "email" }] }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "identify-logout",
+      "topic": "identify",
+      "about": "A logout sends what is queued for the customer. Later events have no customer, and the same identify is sent again.",
+      "source": ["sdk_harness_test.dart: logout sends the sign-in method and then forgets it"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "identify": { "customer_id": "c1" } },
+        { "track_event": { "name": "a" } },
+        { "logout": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "type": "identify", "customer_id": "c1" }, { "event_name": "a", "customer_id": "c1" }] }
+              }
+            ]
+          }
+        },
+        { "track_event": { "name": "b" } },
+        { "identify": { "customer_id": "c1" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "events": [{ "event_name": "b", "customer_id": { "$absent": true } }, { "type": "identify", "customer_id": "c1" }]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "identify-before-consent",
+      "topic": "identify",
+      "about": "Before the first choice a repeated identify is kept once, over a relaunch too, and a changed one is kept as well.",
+      "source": [
+        "state_and_link_order_test.dart: pending identify checks the saved queue on restart",
+        "state_and_link_order_test.dart: a repeat identify while collection is off is skipped, not queued once per call"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "identify": { "customer_id": "c1" } },
+        { "identify": { "customer_id": "c1" } },
+        { "close": {} },
+        { "launch": { "config": { "enabled": false } } },
+        { "identify": { "customer_id": "c1" } },
+        { "identify": { "customer_id": "c1", "sign_in_method": "phone" } },
+        { "set_enabled": true },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "events": [
+                    { "type": "identify", "customer_id": "c1", "sign_in_method": { "$absent": true } },
+                    { "type": "identify", "customer_id": "c1", "sign_in_method": "phone" }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "identify-logout-not-awaited",
+      "topic": "identify",
+      "about": "An event right after a logout has no customer, though the app did not wait for the logout.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "In Flutter and React Native an app waits for logout before its next call; without waiting the event still carries the customer.",
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "identify": { "customer_id": "c1" } },
+        { "together": [{ "logout": {} }, { "track_event": { "name": "b" } }] },
+        { "flush": {} },
+        { "wait": "30s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/events", "body": { "events": [{ "type": "identify", "customer_id": "c1" }] } },
+              { "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "b", "customer_id": { "$absent": true } }] } }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-resend",
+      "topic": "events",
+      "about": "Events that could not be sent go again at the next 30 second tick: in order, with the same ids, and once.",
+      "source": [
+        "event_queue_service_test.dart: a transient failure keeps the batch for the next tick",
+        "event_queue_service_test.dart: every queued event gets a client_event_id, resent unchanged"
+      ],
+      "start": { "setup": "installed", "answers": { "/api/v1/events": { "offline": true } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "track_event": { "name": "b" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "events": [
+                    { "event_name": "a", "client_event_id": { "$save": "a" } },
+                    { "event_name": "b", "client_event_id": { "$save": "b" } }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        { "answers": { "/api/v1/events": null } },
+        { "wait": "30s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "events": [
+                    { "event_name": "a", "client_event_id": { "$same": "a" } },
+                    { "event_name": "b", "client_event_id": { "$same": "b" } }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        { "wait": "60s" },
+        { "expect": { "requests": [], "files": { ".adto_event_queue.jsonl": [] } } }
+      ]
+    },
+    {
+      "id": "event-503-kept-400-dropped",
+      "topic": "events",
+      "about": "A batch answered with a 503 stays queued. One answered with a 400 is dropped, so it cannot block later events.",
+      "source": ["react-native-adto sdk.test.ts: a malformed batch is dropped, a 503 kept"],
+      "start": { "setup": "installed", "answers": { "/api/v1/events": { "status": 503 } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }],
+            "files": { ".adto_event_queue.jsonl": [{ "event_name": "a" }] }
+          }
+        },
+        { "answers": { "/api/v1/events": { "status": 400 } } },
+        { "wait": "30s" },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }],
+            "files": { ".adto_event_queue.jsonl": [] }
+          }
+        },
+        { "answers": { "/api/v1/events": null } },
+        { "track_event": { "name": "b" } },
+        { "flush": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "b" }] } }] } }
+      ]
+    },
+    {
+      "id": "event-seven-days",
+      "topic": "events",
+      "about": "An event that could not be sent for seven days is dropped. A younger one goes with the time it happened.",
+      "source": [
+        "event_queue_service_test.dart: events older than the 7-day TTL are dropped, never sent",
+        "event_queue_service_test.dart: a flush after a restart sends the events an earlier launch queued"
+      ],
+      "start": { "setup": "installed", "answers": { "/api/v1/events": { "offline": true } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }] } },
+        { "close": {} },
+        { "wait": "4d" },
+        { "launch": {} },
+        { "track_event": { "name": "b" } },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "a", "client_timestamp": { "$time": "-4d" } }] }
+              }
+            ]
+          }
+        },
+        { "close": {} },
+        { "wait": "4d" },
+        { "answers": { "/api/v1/events": null } },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "b", "client_timestamp": { "$time": "-4d" } }] }
+              }
+            ],
+            "files": { ".adto_event_queue.jsonl": [] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-twenty-at-once",
+      "topic": "events",
+      "about": "Events wait for the 30 second tick, or for the twentieth one.",
+      "source": ["event_queue_service_test.dart: batch is capped at 100 events per flush"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "wait": "29s" },
+        { "expect": { "requests": [] } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }] } },
+        { "track_event": { "name": "many", "times": 19 } },
+        { "expect": { "requests": [] } },
+        { "track_event": { "name": "many" } },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": { "$count": 20 } } }] } }
+      ]
+    },
+    {
+      "id": "event-during-a-batch",
+      "topic": "events",
+      "about": "An event made while a batch is on its way goes with the next one, and the first is not sent twice.",
+      "source": ["event_queue_service_test.dart: a concurrent flush waits for the same send"],
+      "start": { "setup": "installed", "answers": { "/api/v1/events": { "delay": "5s" } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "track_event": { "name": "b" } },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }] } },
+        { "wait": "6s" },
+        { "expect": { "requests": [], "files": { ".adto_event_queue.jsonl": [{ "event_name": "b" }] } } },
+        { "wait": "24s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "b" }] } }] } }
+      ]
+    },
+    {
+      "id": "event-no-and-yes-during-a-batch",
+      "topic": "events",
+      "about": "A no and a yes while a batch is on its way: the next event goes as soon as that batch has ended.",
+      "source": ["sdk_harness_test.dart: renewed consent flushes events even while an old batch waits for install"],
+      "start": { "setup": "installed", "answers": { "/api/v1/events": { "delay": "5s" } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "a" }] } }] } },
+        { "set_enabled": false },
+        { "set_enabled": true },
+        { "track_event": { "name": "b" } },
+        { "wait": "6s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/events", "body": { "events": [{ "event_name": "b" }] } }] } }
+      ]
+    },
+    {
+      "id": "event-waits-for-the-install",
+      "topic": "events",
+      "about": "The first events wait for the install, so they carry its id.",
+      "source": ["sdk_harness_test.dart: an event batch with no install id waits for the install try in flight, and carries its id"],
+      "start": { "answers": { "/api/v1/app-installs": { "delay": "4s" } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs" }] } },
+        { "wait": "4s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "install_id": "00000002-0000-4000-8000-000000000000", "events": [{ "event_name": "a" }] }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-names-the-last-open",
+      "topic": "events",
+      "about": "An event names the link that last opened the app. A link the server refuses as not live does not count.",
+      "source": [
+        "sdk_harness_test.dart: events after a link opened the app name that link and the session",
+        "sdk_harness_test.dart: an open the server refused leaves the earlier open on later events"
+      ],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring?adto_click=abcdefgh1234" } },
+        { "answers": { "/api/v1/app-opens": { "status": 410 } } },
+        { "link": "https://demo.adto.app/winter" },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks" },
+              { "send": "POST /api/v1/clicks" },
+              { "send": "POST /api/v1/app-opens" },
+              { "send": "POST /api/v1/app-opens" },
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "a", "open_slug": "spring", "open_click_id": "abcdefgh1234" }] }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-amount-not-a-number",
+      "topic": "events",
+      "about": "A purchase whose amount is not a number is not sent. The one after it is, with its amount, currency, store and transaction.",
+      "source": ["sdk_harness_test.dart: a revenue that is NaN or infinite tracks nothing and throws nothing"],
+      "start": { "setup": "installed" },
+      "steps": [
+        { "launch": {} },
+        { "track_conversion": { "revenue": "NaN", "currency": "EUR" } },
+        {
+          "track_conversion": { "revenue": 9.99, "currency": "EUR", "transaction_id": "t1", "store": "app_store", "transaction_type": "refund" }
+        },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "events": [
+                    {
+                      "type": "conversion",
+                      "event_name": "refund",
+                      "revenue": 9.99,
+                      "currency": "EUR",
+                      "transaction_id": "t1",
+                      "store": "app_store",
+                      "transaction_type": "refund"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "clock-learned",
+      "topic": "clock",
+      "about": "On a phone five hours behind, the first answer tells the server's time. Later calls are signed on it and event times are moved to it.",
+      "source": ["sdk_harness_test.dart: signs on the server clock and sends event times on it, once an answer said the time"],
+      "start": { "setup": "installed", "server_ahead": "5h" },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "a", "client_timestamp": { "$time": "0s" } }] },
+                "headers": { "x-adto-timestamp": { "$time": "0s" } }
+              }
+            ]
+          }
+        },
+        { "track_event": { "name": "b" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "b", "client_timestamp": { "$time": "5h" } }] },
+                "headers": { "x-adto-timestamp": { "$time": "5h" } }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "clock-refused-link",
+      "topic": "clock",
+      "about": "A click and an open the server refuses for the phone's clock are sent once more, on the server's time.",
+      "source": ["sdk_harness_test.dart: a link open or click the server refused for the clock is sent once more, on its clock"],
+      "start": {
+        "setup": "installed",
+        "server_ahead": "-5h",
+        "answers": {
+          "/api/v1/clicks": { "checks_clock": true, "delay": "1s" },
+          "/api/v1/app-opens": { "checks_clock": true, "delay": "1s" },
+          "/api/v1/resolve/demo/spring": { "delay": "2s" },
+          "/api/v1/device-ping": { "delay": "2s" }
+        }
+      },
+      "steps": [
+        { "launch": { "link": "https://demo.adto.app/spring" } },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks", "headers": { "x-adto-timestamp": { "$time": "0s" } } },
+              { "send": "POST /api/v1/app-opens", "headers": { "x-adto-timestamp": { "$time": "0s" } } }
+            ]
+          }
+        },
+        { "wait": "60s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/clicks", "headers": { "x-adto-timestamp": { "$time": "-5h" } } },
+              { "send": "POST /api/v1/app-opens", "headers": { "x-adto-timestamp": { "$time": "-5h" } } }
+            ]
+          }
+        },
+        { "wait": "60s" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "clock-refused-batch",
+      "topic": "clock",
+      "about": "A batch the server refuses for the phone's clock stays queued and goes at the next tick, on the server's time.",
+      "source": ["sdk_harness_test.dart: an event batch refused for the clock waits for the next send"],
+      "start": { "setup": "installed", "server_ahead": "5h", "answers": { "/api/v1/events": { "checks_clock": true } } },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "a", "client_event_id": { "$save": "a" } }] },
+                "headers": { "x-adto-timestamp": { "$time": "0s" } }
+              }
+            ]
+          }
+        },
+        { "wait": "30s" },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "a", "client_event_id": { "$same": "a" } }] },
+                "headers": { "x-adto-timestamp": { "$time": "5h" } }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "clock-small-gap",
+      "topic": "clock",
+      "about": "A gap under a minute is no gap: the phone keeps its own clock.",
+      "source": ["sdk_harness_test.dart: a phone under a minute off keeps its own clock"],
+      "start": { "setup": "installed", "server_ahead": "40s" },
+      "steps": [
+        { "launch": {} },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "track_event": { "name": "b" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "requests": [
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "a" }] },
+                "headers": { "x-adto-timestamp": { "$time": "0s" } }
+              },
+              {
+                "send": "POST /api/v1/events",
+                "body": { "events": [{ "event_name": "b", "client_timestamp": { "$time": "0s" } }] },
+                "headers": { "x-adto-timestamp": { "$time": "0s" } }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ping-once-a-day",
+      "topic": "daily ping",
+      "about": "One ping per day, however often the app starts.",
+      "source": ["sdk_harness_test.dart: a device already pinged today is not pinged again", "sdk_harness_test.dart: a new day pings again"],
+      "start": { "setup": "installed", "files": { ".adto_sdk_state.json": { "install_id": "install-1" } } },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "all_requests": [{ "send": "POST /api/v1/device-ping" }],
+            "files": { ".adto_sdk_state.json": { "ping_day": { "$day": "0d" } } }
+          }
+        },
+        { "close": {} },
+        { "wait": "30m" },
+        { "launch": {} },
+        { "expect": { "all_requests": [] } },
+        { "close": {} },
+        { "wait": "1d" },
+        { "launch": {} },
+        { "expect": { "all_requests": [{ "send": "POST /api/v1/device-ping" }, { "send": "GET /api/v1/sdk-config" }] } }
+      ]
+    },
+    {
+      "id": "ping-not-taken",
+      "topic": "daily ping",
+      "about": "A ping the server did not take is sent again at the next launch.",
+      "source": ["react-native-adto sdk.test.ts: a ping the server did not take is sent again on the next start"],
+      "start": {
+        "setup": "installed",
+        "files": { ".adto_sdk_state.json": { "install_id": "install-1" } },
+        "answers": { "/api/v1/device-ping": { "status": 503 } }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "all_requests": [{ "send": "POST /api/v1/device-ping" }],
+            "files": { ".adto_sdk_state.json": { "ping_day": { "$absent": true } } }
+          }
+        },
+        { "close": {} },
+        { "answers": { "/api/v1/device-ping": null } },
+        { "launch": {} },
+        {
+          "expect": {
+            "all_requests": [{ "send": "POST /api/v1/device-ping" }],
+            "files": { ".adto_sdk_state.json": { "ping_day": { "$day": "0d" } } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "ping-server-day",
+      "topic": "daily ping",
+      "about": "The day saved for the ping is the server's, not the phone's.",
+      "source": ["sdk_harness_test.dart: the ping day saved is the server day its answer told"],
+      "start": { "setup": "installed", "files": { ".adto_sdk_state.json": { "install_id": "install-1" } }, "server_ahead": "2d" },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "all_requests": [{ "send": "POST /api/v1/device-ping" }],
+            "files": { ".adto_sdk_state.json": { "ping_day": { "$day": "2d" } } }
+          }
+        }
+      ]
+    },
+    {
+      "id": "background-first-start",
+      "topic": "background starts",
+      "about": "A first start with no screen (a push, a job, an early start by the system) sends nothing. An event is saved. The first screen registers the install.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Only a native SDK can start before a screen is shown; Flutter and React Native start with the app.",
+      "steps": [
+        { "launch": { "background": true } },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "wait": "5m" },
+        { "expect": { "all_requests": [], "files": { ".adto_event_queue.jsonl": [{ "event_name": "a" }] } } },
+        { "foreground": {} },
+        {
+          "expect": {
+            "all_requests": [
+              { "send": "GET /api/v1/sdk-config" },
+              { "send": "POST /api/v1/device-ping" },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              {
+                "send": "POST /api/v1/events",
+                "body": { "install_id": "00000002-0000-4000-8000-000000000000", "events": [{ "event_name": "a" }] }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "background-start-then-closed",
+      "topic": "background starts",
+      "about": "A background start that ends before any screen leaves its event for the next launch, which registers the install once.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Only a native SDK can start before a screen is shown; Flutter and React Native start with the app.",
+      "steps": [
+        { "launch": { "background": true } },
+        { "track_event": { "name": "a" } },
+        { "close": {} },
+        { "wait": "2h" },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              {
+                "send": "POST /api/v1/events",
+                "body": {
+                  "install_id": "00000002-0000-4000-8000-000000000000",
+                  "events": [{ "event_name": "a", "client_timestamp": { "$time": "-2h" } }]
+                }
+              }
+            ]
+          }
+        },
+        { "close": {} },
+        { "launch": { "background": true } },
+        { "wait": "60s" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "background-start-installed",
+      "topic": "background starts",
+      "about": "With the install registered, a background start sends its events but no ping. The ping goes with the first screen.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Only a native SDK can start before a screen is shown; Flutter and React Native start with the app.",
+      "start": { "setup": "installed", "files": { ".adto_sdk_state.json": { "install_id": "install-1" } } },
+      "steps": [
+        { "launch": { "background": true } },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        {
+          "expect": {
+            "all_requests": [{ "send": "POST /api/v1/events", "body": { "install_id": "install-1", "events": [{ "event_name": "a" }] } }]
+          }
+        },
+        { "foreground": {} },
+        { "expect": { "all_requests": [{ "send": "POST /api/v1/device-ping" }] } }
+      ]
+    },
+    {
+      "id": "background-start-saved-no",
+      "topic": "background starts",
+      "about": "A background start under a saved no sends nothing and saves nothing.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Only a native SDK can start before a screen is shown; Flutter and React Native start with the app.",
+      "start": { "setup": "installed", "files": { ".adto_sdk_state.json": { "enabled": false, "install_id": "install-1" } } },
+      "steps": [
+        { "launch": { "background": true } },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "wait": "5m" },
+        { "expect": { "all_requests": [], "files": { ".adto_event_queue.jsonl": [] } } },
+        { "foreground": {} },
+        { "wait": "60s" },
+        { "expect": { "all_requests": [], "enabled": false } }
+      ]
+    },
+    {
+      "id": "background-other-process",
+      "topic": "background starts",
+      "about": "In a process that is not the main one the SDK sends nothing and touches no file.",
+      "source": ["none: no SDK did this when the case was written"],
+      "native_only": "Only a native Android SDK runs in every process of the app.",
+      "platforms": ["android"],
+      "steps": [
+        { "launch": { "process": "other" } },
+        { "track_event": { "name": "a" } },
+        { "flush": {} },
+        { "wait": "5m" },
+        {
+          "expect": {
+            "all_requests": [],
+            "files": {
+              ".adto_install.json": { "$absent": true },
+              ".adto_sdk_state.json": { "$absent": true },
+              ".adto_event_queue.jsonl": { "$absent": true }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
