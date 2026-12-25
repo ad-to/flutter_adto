@@ -221,13 +221,68 @@ await adto.initialize(AdtoConfig(apiKey: 'adto_pub_your_sdk_key', enabled: false
 await adto.setEnabled(true);
 ```
 
-While collection is off, the SDK sends nothing on its own: events wait on the phone, and
-the install is registered once the user agrees. Calls your app makes itself, such as
-`createLink()`, still go out.
+Before the first answer, `enabled: false` queues events (including `identify`) on disk
+and holds the last 10 link reports in memory for this process. If the user agrees,
+`setEnabled(true)` sends the held reports and events. The queue drops events older
+than seven days when it flushes.
 
-`enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved
-on the phone and wins over `enabled` on every later launch. `setEnabled(false)` turns
-collection off again. More: [Events](https://docs.adto.app/sdk/events/) and
+**If the user declines or withdraws consent, call `await adto.setEnabled(false)`.**
+Collection stops immediately. The SDK saves the denial before clearing queued events
+and held link reports. It forgets the customer, last link open and previous screen
+and ignores tracking and `identify` calls until you enable collection again.
+
+If saving fails twice or clearing the queue fails, the call throws an `AdtoError`
+of type `configuration`. Collection stays off in this process. Retry
+`await adto.setEnabled(false)` before enabling again. If the denial was never saved,
+the next launch may use the previous choice or the starting value, with the events
+queued earlier still stored, and can send them. A saved denial overrides that value. On startup, `initialize` clears any leftover events without
+sending them and throws if cleanup still fails.
+
+Enabling again resumes collection and registers the install if needed. Call `identify`
+again if you want new events associated with a customer.
+
+**If the saved choice can't be read** (locked file protection, an I/O or permission
+error, or a storage folder the SDK can't find), collection is off. `initialize` does not
+throw for it: links still arrive, tracking and `identify` are ignored, and nothing saved
+is sent, changed or deleted. A link opened meanwhile is never reported, also after the
+choice has been read. The SDK reads again when the app comes back to the
+foreground (unless you have called `setEnabled` by then) and at the next start, and
+applies what it finds. `isEnabled()` returns
+`false` meanwhile.
+
+A file that is not valid JSON (a write cut short) gives the choice it still names. One
+that names none (an empty file, the usual result of an interrupted write), or is valid
+JSON of the wrong shape, keeps collection off on every start until a `setEnabled` call
+succeeds. **If you use a consent manager, pass its answer to `setEnabled`
+at every start**, so such a file doesn't leave a consenting user untracked.
+
+The SDK prints one warning per start in either case, even without `enableDebugLogging`.
+
+A call to `setEnabled` is a new answer. When it succeeds, the events queued earlier
+have been discarded and are never sent. Saving the choice and deleting those events
+are two separate steps:
+
+- `setEnabled(true)` deletes the events first and saves the yes after. If they can't
+  be deleted, it throws an `AdtoError` of type `configuration` and replaces nothing
+  stored. Once they are deleted it succeeds even if the yes can't be saved: collection
+  is on, and the next start reads the previous saved choice again.
+- `setEnabled(false)` saves the denial first and deletes the events after. It throws
+  the same error if either step fails. A denial that was saved stays saved, and the
+  next start deletes the events before anything else.
+
+After a failed call, collection stays off in this process; call it again. That lasts
+for this process only: if the app ends before a choice is saved, the next launch reads
+the previous saved choice again, and a saved yes sends the events still queued.
+Tracking and `identify` calls are ignored until the queue cleanup succeeds, including
+ones made after `setEnabled(true)`. A `logout` made meanwhile is recorded and
+applied once the saved state can be read. If the storage folder itself can't be found,
+it is kept only until the app's process ends.
+
+In both cases, while collection is off the SDK makes no automatic requests or
+pasteboard reads. Links still reach `onLinkClick` without server resolution. Requests
+already sent can finish, and explicit calls such as `createLink()` still go out.
+
+See [Events](https://docs.adto.app/sdk/events/) and
 [Revenue](https://docs.adto.app/sdk/revenue/).
 
 ## Create links
@@ -267,7 +322,7 @@ Transparency prompt. If you want the advertising id, add
 [`flutter_adto_adid`](packages/flutter_adto_adid).
 
 You can turn each part off with `AdtoConfig.collect`, and `setEnabled(false)` stops
-everything. What to declare in the App Store and Play Store forms:
+automatic collection. What to declare in the App Store and Play Store forms:
 [Device data and privacy](https://docs.adto.app/sdk/device-data-and-privacy/).
 
 ## Testing

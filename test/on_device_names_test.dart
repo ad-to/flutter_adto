@@ -17,7 +17,10 @@ void main() {
   // The private names are pinned at the source, where a rename would land.
   final frozen = <String, List<String>>{
     'lib/src/services/sdk_storage.dart': ["_subfolder = 'adto'"],
-    'lib/src/services/sdk_state_store.dart': ["'.adto_sdk_state.json'"],
+    'lib/src/services/sdk_state_store.dart': [
+      "'.adto_sdk_state.json'",
+      "'.adto_logout.json'",
+    ],
     'lib/src/services/event_queue_service.dart': ["'.adto_event_queue.jsonl'"],
     'ios/flutter_adto/Sources/flutter_adto/AdtoKeychain.swift': [
       '"app.adto.sdk"',

@@ -251,10 +251,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// same session reuses it instead of reading (and on iOS asking) again.
   Future<({_PastedLink? read, Future<_PastedLink?>? late})>? _clipboardRead;
 
-  /// Tries a failed install again when the app comes back.
-  late final _resumeObserver = _ResumeObserver(
-    () => unawaited(_retryInstall(force: true)),
-  );
+  /// Tries a failed install again, and reads an unreadable state again,
+  /// when the app comes back.
+  late final _resumeObserver = _ResumeObserver(_onResume);
 
   /// Post-install telemetry: durable event queue + persisted SDK
   /// state (customer id / opt-out). Events batch to POST /api/v1/events.
@@ -402,6 +401,25 @@ final class FlutterAdtoImpl implements FlutterAdto {
       await _sdkState.load();
       // Until the app chooses with setEnabled, the config decides.
       _sdkState.defaultEnabled = config.enabled;
+      if (_sdkState.unreadable) {
+        // It may be a denial: send nothing, and keep what is on disk for a
+        // read that succeeds. Printed with debug logging off too: an app that
+        // collects nothing needs to know why.
+        // ignore: avoid_print
+        print(
+          _sdkState.corrupt
+              ? 'Warning: the saved AdTo collection choice is corrupt. '
+                  'Collection is off until setEnabled is called.'
+              : 'Warning: the saved AdTo collection choice could not be read. '
+                  'Collection is off until it can be read or setEnabled is '
+                  'called.',
+        );
+      } else if (_sdkState.denied) {
+        // The denial is already durable. Discard interrupted or legacy
+        // queues unread, before telemetry or any app calls can start.
+        await _eventQueue.clear();
+        await _sdkState.clearLegacyContext();
+      }
 
       // Initialized before the app links are set up: the cold-start link is
       // handled inside _setupAppLinks and must not be rejected as "not
@@ -632,18 +650,18 @@ final class FlutterAdtoImpl implements FlutterAdto {
       arrival: arrival,
       inApp: true,
     );
-    final click = await processing;
-    // The caller has the click now, so it is never held, and an older held
-    // click must not route the app back from it.
-    if (click.error == null) _passArrival(arrival);
-    if (!duplicate && _linkClickController.hasListener) {
-      // Emit after any earlier link still resolving, as _deliverLink does,
-      // so a slow launch link cannot route the app back after this tap.
+    // Reserve a place before resolution, while the caller can still get
+    // its result independently of earlier links.
+    if (!duplicate) {
       final previous = _linkDelivery;
-      _linkDelivery = previous.then((_) {
-        _emitLinkClick(click, arrival: arrival, hold: false);
-      });
+      _linkDelivery = processing.then((click) async {
+        final listening = _linkClickController.hasListener;
+        await previous;
+        if (listening) _emitLinkClick(click, arrival: arrival, hold: false);
+      }, onError: (Object error) => previous);
     }
+    final click = await processing;
+    if (click.error == null) _passArrival(arrival);
     return click;
   }
 
@@ -694,6 +712,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
     final processing = _processAdtoLink(
       uri,
+      arrival: arrival,
       inApp: inApp,
       receivedAt: receivedAt ?? DateTime.now(),
     );
@@ -707,6 +726,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// Process an AdTo link using pure Dart URL parsing
   Future<AdtoLinkClick> _processAdtoLink(
     Uri uri, {
+    required int arrival,
     required bool inApp,
     required DateTime receivedAt,
   }) async {
@@ -728,21 +748,22 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final slug = parseResult['slug']!;
     final bouncedClickId = validClickId(uri.queryParameters['adto_click']);
 
-    // Collection off: the app gets the link as parsed, its click and
-    // open wait for setEnabled(true), and nothing is resolved or sent.
-    if (!_sdkState.enabled) {
-      _parkLink(
-        _ParkedLink(
-          uri: uri,
-          username: username,
-          slug: slug,
-          clickId: bouncedClickId,
-          receivedAt: receivedAt,
-          inApp: inApp,
-          generation: _consentGeneration,
-        ),
-      );
-      _log('Collection off: link to $slug delivered, its report held');
+    // A launch or stream link can wait in startup buffers across an
+    // opt-out. Keep routing it, but never revive its report.
+    if (!_sdkState.enabled || arrival <= _discardReportsThrough) {
+      if (!_sdkState.denied && arrival > _discardReportsThrough) {
+        _parkLink(
+          _ParkedLink(
+            uri: uri,
+            username: username,
+            slug: slug,
+            clickId: bouncedClickId,
+            receivedAt: receivedAt,
+            inApp: inApp,
+            generation: _consentGeneration,
+          ),
+        );
+      }
       return AdtoLinkClick(
         originalUrl: originalUrl,
         slug: slug,
@@ -835,10 +856,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     );
   }
 
-  /// Link reports held while collection is off, replayed by
+  /// Link reports held before the first choice, replayed by
   /// setEnabled(true); a setEnabled(false) in between drops them.
   final List<_ParkedLink> _parkedLinks = [];
   int _consentGeneration = 0;
+  int _discardReportsThrough = 0;
   static const int _maxParkedLinks = 10;
 
   bool _canSend(int generation) =>
@@ -852,18 +874,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   Future<void> _replayParkedLinks() async {
-    // Held links are reported under the consent that releases them: one
-    // held across a setEnabled(false) is sent when the user agrees again.
-    final generation = _consentGeneration;
     final parked = List.of(_parkedLinks);
     _parkedLinks.clear();
     for (final p in parked) {
+      if (!_canSend(p.generation)) return;
       final username =
           p.username.isEmpty ? await _accountUsername() ?? '' : p.username;
-      if (!_canSend(generation)) {
-        _parkedLinks.add(p); // consent went away meanwhile: keep holding it
-        continue;
-      }
+      if (!_canSend(p.generation)) return;
       _reportLink(
         username,
         p.slug,
@@ -912,6 +929,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     int expect = 200,
     int? orStatus,
     bool auth = true,
+    bool Function()? stillWanted,
     Duration timeout = _httpTimeout,
     required String failure,
   }) async {
@@ -936,7 +954,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
     final http.Response response;
     try {
-      response = await _signedCall(send, timeout: timeout);
+      // An unsigned call carries no time of the phone's: no clock retry.
+      response =
+          auth
+              ? await _signedCall(
+                send,
+                timeout: timeout,
+                stillWanted: stillWanted,
+              )
+              : await send().timeout(timeout);
     } on TimeoutException catch (e) {
       throw AdtoError.networkError('$failure: request timed out', cause: e);
     } catch (e) {
@@ -1073,17 +1099,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   Future<AdtoSdkConfig?> _fetchSdkConfig({Duration? timeout}) async {
-    // No request of the SDK's own while collection is off.
+    final generation = _consentGeneration;
     if (!_sdkState.enabled) return null;
     try {
       String? package;
       try {
         package = (await _getAppInfo()).packageName;
       } catch (_) {}
+      if (!_canSend(generation)) return null;
       final json = await _api(
         'GET',
         '/api/v1/sdk-config${package == null ? '' : '?package=${Uri.encodeQueryComponent(package)}'}',
         failure: 'Failed to read the app settings',
+        stillWanted: () => _canSend(generation),
         timeout: timeout ?? _httpTimeout,
       );
       final config = AdtoSdkConfig.fromJson(json as Map<String, dynamic>);
@@ -1636,9 +1664,18 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// the install is settled; a timed retry after a failure that may pass,
   /// or when another try's claim runs out.
   Future<void> _runInstallTry() async {
-    final run = await _trackAppInstallOnce();
+    final generation = _consentGeneration;
+    final run = await _trackAppInstallOnce(generation);
     // Disposed or replaced while the try ran: nothing follows it.
     if (_config == null || !identical(_instance, this)) return;
+    if (!_canSend(generation) && run.kind != _InstallRunKind.settled) {
+      // Enabling again may have joined this try while it was unwinding.
+      // Start afresh only once the old install claim has been released.
+      _installTrackingFuture = null;
+      _installRetryable = false;
+      if (_sdkState.enabled) await _trackAppInstallIfNeeded();
+      return;
+    }
     _installTryEndedAt = DateTime.now();
     _installLastFailure = run.reason;
     _stopInstallRetries();
@@ -1752,7 +1789,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   /// One install registration try: how it ended, and why it failed.
-  Future<_InstallRun> _trackAppInstallOnce() async {
+  Future<_InstallRun> _trackAppInstallOnce(int generation) async {
     try {
       // Package provenance first: its first-install time validates the
       // sentinel against a restored backup (InstallStateStore).
@@ -1804,14 +1841,25 @@ final class FlutterAdtoImpl implements FlutterAdto {
       );
 
       try {
-        final outcome = await _registerInstall(state, pkg: pkg, dates: dates);
+        if (!_canSend(generation)) {
+          await _installState.markFailed('interrupted');
+          return const _InstallRun.failed('interrupted');
+        }
+        final outcome = await _registerInstall(
+          state,
+          generation,
+          pkg: pkg,
+          dates: dates,
+        );
         final response = outcome.response;
 
         // Emit the app install event to the stream
         _appInstallSubject.add(response);
         _lastInstallId = response.installId;
         final sent = outcome.clipboard;
-        if (sent != null && response.matchSource == 'clipboard') {
+        if (_canSend(generation) &&
+            sent != null &&
+            response.matchSource == 'clipboard') {
           unawaited(_pasteboard.clearIfUnchanged(sent.mark));
         }
         // Persist the anchor so later launches can stamp event batches and
@@ -1833,17 +1881,22 @@ final class FlutterAdtoImpl implements FlutterAdto {
               : 'App install tracked as organic${response.routing != null ? ' (routing candidate: ${response.routing!.slug})' : ''}',
         );
 
+        if (!_canSend(generation)) return const _InstallRun.settled();
         // Signals that were still in flight when the POST left: the native
         // referrer retry, the pasteboard alert the user answered late, the
         // paste-control URL that beat the install id.
         final lateReferrer = outcome.lateReferrer;
-        if (lateReferrer != null) unawaited(lateReferrer.then(_claimReferrer));
+        if (lateReferrer != null) {
+          unawaited(
+            lateReferrer.then((result) => _claimReferrer(result, generation)),
+          );
+        }
         final lateClipboard = outcome.lateClipboard;
         if (lateClipboard != null) {
           unawaited(
             lateClipboard.then(
               (link) =>
-                  link == null
+                  link == null || !_canSend(generation)
                       ? null
                       : _claimClipboard(link, source: 'clipboard'),
             ),
@@ -1859,7 +1912,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
         // Downgrade the claim to a retry marker: a later try, in this
         // session or a later launch, re-POSTs with the SAME
         // install_attempt_id and says why this one failed.
-        final reason = installFailureReason(e);
+        final reason =
+            _canSend(generation) ? installFailureReason(e) : 'interrupted';
         await _installState.markFailed(reason);
         _log('Failed to track app install ($reason): $e');
         final details = e is AdtoError ? e.details : null;
@@ -1904,7 +1958,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// client-side and never reaches the wire. The read may outlive the POST
   /// (the user answering the alert late): [late] then carries the value.
   Future<({_PastedLink? read, Future<_PastedLink?>? late})>
-  _readClipboardAdToUrl() async {
+  _readClipboardAdToUrl(int generation) async {
     const none = (read: null, late: null);
     final config = _config;
     if (config == null) return none;
@@ -1914,7 +1968,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       final hasUrl = await _identifierChannel.pasteboardHasUrl().timeout(
         _auxTimeout,
       );
-      if (!hasUrl) return none;
+      if (!hasUrl || !_canSend(generation)) return none;
       final pending = _identifierChannel.readPasteboardUrl();
       try {
         final text = await pending.timeout(_pasteboardTimeout);
@@ -1954,7 +2008,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   /// Build and POST the install registration for [state].
   Future<_InstallOutcome> _registerInstall(
-    InstallState state, {
+    InstallState state,
+    int generation, {
     PackageInstallInfo? pkg,
     InstallDates? dates,
   }) async {
@@ -2019,7 +2074,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final clipboardFuture =
         state.recoveredFrom != null
             ? Future.value((read: null, late: null))
-            : (_clipboardRead ??= _readClipboardAdToUrl());
+            : (_clipboardRead ??= _readClipboardAdToUrl(generation));
     final adIdFuture = _readAdvertisingId(config);
     final asaFuture =
         Platform.isIOS && config.collectsAppleSearchAdsToken
@@ -2156,7 +2211,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     );
 
     _log('Logging app install automatically: ${buildRequest()}');
-    final response = await _postInstallWithRetry(buildRequest);
+    final response = await _postInstallWithRetry(buildRequest, generation);
     _log('App install logged successfully: $response');
 
     return _InstallOutcome(
@@ -2174,22 +2229,26 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// 408/429 are not retried in-process (Branch drops them, Adjust stops).
   Future<AdtoAppInstallResponse> _postInstallWithRetry(
     AdtoAppInstallRequest Function() request,
+    int generation,
   ) async {
     AdtoError? last;
     for (var attempt = 1; attempt <= _installPostAttempts; attempt++) {
+      if (!_canSend(generation)) throw StateError('Install consent changed');
       try {
         final json = await _api(
           'POST',
           '/api/v1/app-installs',
           body: request().toJson(),
           failure: 'Failed to log app install',
+          stillWanted: () => _canSend(generation),
           timeout: _installPostTimeout,
         );
         return AdtoAppInstallResponse.fromJson(json as Map<String, dynamic>);
       } on AdtoError catch (e) {
         last = e;
         final decision = installRetryDecision(e.statusCode);
-        if (decision != RetryDecision.retryNow ||
+        if (!_canSend(generation) ||
+            decision != RetryDecision.retryNow ||
             attempt == _installPostAttempts) {
           rethrow;
         }
@@ -2223,12 +2282,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String installId,
     Map<String, dynamic> body,
   ) async {
+    final generation = _consentGeneration;
     try {
       final json = await _api(
         'POST',
         '/api/v1/app-installs/${Uri.encodeComponent(installId)}/claim',
         body: body,
         failure: 'Failed to claim install signal',
+        stillWanted: () => _canSend(generation),
         timeout: _installPostTimeout,
       );
       final verdict = AdtoAppInstallResponse.fromJson(
@@ -2253,7 +2314,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// Send a referrer read that happened after the registration. The
   /// sentinel's `referrer_claimed` flag is written only once the server
   /// acknowledged (Adjust's ack-gated install-referrer flag).
-  Future<void> _claimReferrer(ReferrerResult referrer) async {
+  Future<void> _claimReferrer(ReferrerResult referrer, int generation) async {
+    if (!_canSend(generation)) return;
     final installId = _trackedInstallId;
     if (installId == null || _config == null) return;
     if (_installState.current?.referrerClaimed == true) return;
@@ -2330,8 +2392,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
       _log('Paste control: the link names no click, not sent');
       return;
     }
+    final generation = _consentGeneration;
     unawaited(() async {
       final link = (url: url.trim(), mark: await _pasteboard.remember());
+      if (!_canSend(generation)) return;
       await _claimClipboard(link, source: 'paste_control');
     }());
   }
@@ -2343,6 +2407,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<void> _maybeLateClaim() async {
     final config = _config;
     if (config == null || _registeredThisProcess || !_sdkState.enabled) return;
+    final generation = _consentGeneration;
     try {
       final state = _installState.current;
       if (state == null || state.status != InstallStatus.tracked) return;
@@ -2359,9 +2424,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
           provider: config.installReferrerProvider,
         );
         if (read.result.hasReferrer || read.result.isDefinitive) {
-          await _claimReferrer(read.result);
+          await _claimReferrer(read.result, generation);
         } else if (read.late != null) {
-          unawaited(read.late!.then(_claimReferrer));
+          unawaited(
+            read.late!.then((result) => _claimReferrer(result, generation)),
+          );
         }
       }
 
@@ -2372,7 +2439,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
           () => _identifierChannel.getAttributionToken(),
           timeout: _asaTimeout,
         );
-        if (token != null) {
+        if (token != null && _canSend(generation)) {
           try {
             await _claim(installId, {
               'claim_source': 'late_referrer',
@@ -2435,6 +2502,93 @@ final class FlutterAdtoImpl implements FlutterAdto {
     } catch (e) {
       _log('AdTo telemetry startup skipped: $e');
     }
+  }
+
+  /// The read of an unreadable state under way, so there is one at a time. No
+  /// answer waits for it: an answer voids it, and the discard a saved denial
+  /// owes is [_optOut].
+  Future<void>? _rereading;
+
+  /// The app came back while that read was under way: it may have been
+  /// refused before the file could be read, so one more follows it.
+  bool _rereadAgain = false;
+
+  void _onResume() {
+    unawaited(_retryInstall(force: true));
+    if (_sdkState.unreadable) _reread();
+  }
+
+  void _reread() {
+    if (_rereading != null) {
+      _rereadAgain = true;
+      return;
+    }
+    _rereading = _rereadState().whenComplete(() {
+      _rereading = null;
+      final again = _rereadAgain;
+      _rereadAgain = false;
+      // reload() refuses once the app answered.
+      if (again && _initialized && _sdkState.unreadable) _reread();
+    });
+  }
+
+  /// The saved choice could not be read (an iOS launch before the first
+  /// unlock can't): read it again and, if it can be now, do what a start that
+  /// read it does.
+  Future<void> _rereadState() async {
+    final generation = _consentGeneration;
+    Future<void>? discard;
+    try {
+      final readable = await _sdkState.reload(
+        onApplied: () {
+          // The unread choice may have been a denial, so no link that
+          // arrived meanwhile is reported, those still waiting behind the
+          // launch link included. Set before any of them can see the choice.
+          _discardReportsThrough = _linkArrivals;
+          if (!_sdkState.denied || _config == null || !_initialized) return;
+          // As for an opt-out: an enable must not overtake the discard, or a
+          // failed one. Set as the denial takes effect, so that no answer can
+          // come in between.
+          discard = _optOut = _discardDeniedActivity()..ignore();
+        },
+      );
+      if (discard != null) {
+        await discard;
+        if (identical(_optOut, discard)) _optOut = null;
+        return;
+      }
+      if (!readable || _config == null || !_initialized) return;
+      // An opt-out made meanwhile does its own discard.
+      if (generation != _consentGeneration) return;
+      unawaited(
+        _resumeCollection().catchError((Object e) {
+          _log('Collection could not start: $e');
+        }),
+      );
+    } catch (e) {
+      _log('The saved collection choice could not be applied: $e');
+    }
+  }
+
+  Future<void> _discardDeniedActivity() async {
+    try {
+      await _eventQueue.clear();
+      await _sdkState.clearLegacyContext();
+    } catch (_) {
+      throw AdtoError.configError(
+        'Could not clear activity saved before the opt-out',
+      );
+    }
+  }
+
+  /// The parts of [initialize] that were skipped while collection was off.
+  /// Each checks the choice itself.
+  Future<void> _resumeCollection() async {
+    await _loadSdkConfig();
+    if (_config == null) return;
+    await _startTelemetry();
+    await _trackAppInstallIfNeeded();
+    await _maybeLateClaim();
   }
 
   /// Device id for telemetry, honoring the device tier: the install-flow
@@ -2537,6 +2691,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
           )
           .timeout(_httpTimeout);
       if (response.statusCode >= 200 && response.statusCode < 300) {
+        if (!_canSend(generation)) return EventSendOutcome.sent;
         // {accepted, duplicates, rejected: [{index, error}]}. Rejected
         // events never succeed on a resend, so the batch leaves the queue
         // either way; say why in debug builds.
@@ -2567,11 +2722,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
   }
 
-  /// Shared enqueue path: persist, and flush at the threshold. While
-  /// collection is off the queue is stopped, so events wait on the device
-  /// (up to the queue's 7-day limit) for setEnabled(true).
-  Future<void> _enqueueEvent(Map<String, Object?> event) async {
-    _ensureInitialized();
+  Future<void> _enqueueEvent(
+    Map<String, Object?> event, {
+    bool deduplicateIdentify = false,
+  }) async {
+    if (_sdkState.denied) return;
     final customerId = _sdkState.customerId;
     final lastOpen = _sdkState.lastOpen;
     await _eventQueue.enqueue({
@@ -2591,7 +2746,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         if (lastOpen.clockGapMs != null) openClockGapKey: lastOpen.clockGapMs,
       },
       'session_id': _sessionId,
-    });
+    }, deduplicateIdentify: deduplicateIdentify);
   }
 
   @override
@@ -2604,6 +2759,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     AdtoSignInMethod signInMethod = AdtoSignInMethod.unknown,
   }) async {
     _ensureInitialized();
+    if (_sdkState.denied) return;
+    final generation = _consentGeneration;
     // An unknown method is not sent, so it cannot replace one the server has.
     final method =
         signInMethod == AdtoSignInMethod.unknown ? null : signInMethod.wire;
@@ -2621,30 +2778,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (method != null) method,
     ]);
     if (identifyKey == _sdkState.lastIdentify) return;
-    // While collection is off the identify waits in the queue and the key is
-    // not recorded (a held event can expire unsent), so skip a repeat that is
-    // already waiting there. One with a method is a repeat only of the latest
-    // identify waiting: Google, Apple, then Google again ends with Google.
-    bool isRepeat(Map<String, Object?> e) =>
-        e['type'] == 'identify' &&
-        e['customer_id'] == customerId &&
-        e['name'] == name &&
-        e['email'] == email &&
-        e['phone'] == phone &&
-        e['gender'] == gender?.wire &&
-        e['sign_in_method'] == method;
-    if (!_sdkState.enabled) {
-      final latest = method == null ? null : _eventQueue.lastQueued('identify');
-      if (method == null
-          ? _eventQueue.hasQueued(isRepeat)
-          : latest != null && isRepeat(latest)) {
-        return;
-      }
-    }
+    // An identify held before consent may expire unsent. Only deduplicate
+    // it while it is actually queued, and never across a logout.
+    final pendingRepeat =
+        !_sdkState.enabled && _sdkState.customerId == customerId;
     await _sdkState.setCustomerId(
       customerId,
       identifyKey: _sdkState.enabled ? identifyKey : null,
     );
+    if (generation != _consentGeneration) return;
     await _enqueueEvent({
       'type': 'identify',
       'customer_id': customerId,
@@ -2653,7 +2795,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       if (phone != null) 'phone': phone,
       if (gender != null) 'gender': gender.wire,
       if (method != null) 'sign_in_method': method,
-    });
+    }, deduplicateIdentify: pendingRepeat);
   }
 
   @override
@@ -2672,6 +2814,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     Map<String, dynamic>? metadata,
   }) async {
     _ensureInitialized();
+    if (_sdkState.denied) return;
     // NaN or infinity (a failed parse of a store price) is no amount:
     // sending it would fail the whole event, and 0 would be a wrong one.
     if (!revenue.isFinite) {
@@ -2705,6 +2848,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String eventName, {
     Map<String, dynamic>? data,
   }) async {
+    _ensureInitialized();
+    if (_sdkState.denied) return;
     await _enqueueEvent({
       'type': 'custom',
       'event_name': eventName,
@@ -2720,6 +2865,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String name, {
     Map<String, Object?>? params,
   }) async {
+    _ensureInitialized();
+    if (_sdkState.denied) return;
     var screen = name.trim();
     if (screen.isEmpty) {
       _log('trackScreenView: an empty screen name is not reported');
@@ -2730,6 +2877,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
     final kept = screenParams(params);
     final previous = _lastScreen;
+    _lastScreen = screen;
     await _enqueueEvent({
       'type': 'screen_view',
       'event_name': screen,
@@ -2739,7 +2887,6 @@ final class FlutterAdtoImpl implements FlutterAdto {
           if (kept != null) 'params': kept,
         },
     });
-    _lastScreen = screen;
   }
 
   @override
@@ -2751,25 +2898,77 @@ final class FlutterAdtoImpl implements FlutterAdto {
   @override
   Future<void> logout() async {
     _ensureInitialized();
+    // The customer can't be read, but must not come back once it can.
+    if (_sdkState.unreadable) return _sdkState.recordLogout();
+    if (_sdkState.denied) return;
+    final generation = _consentGeneration;
     await _eventQueue.flush();
-    await _sdkState.setCustomerId(null);
+    if (generation == _consentGeneration) await _sdkState.setCustomerId(null);
+  }
+
+  // An enable must never overtake a denial, including one whose cleanup
+  // failed. A new explicit opt-out can retry the failed operation.
+  Future<void>? _optOut;
+
+  Future<void> _saveAndClear() async {
+    try {
+      await _sdkState.setEnabled(false);
+    } catch (_) {
+      throw AdtoError.configError('Could not save the collection opt-out');
+    }
+    _parkedLinks.clear();
+    _lastScreen = null;
+    _pendingPaste = null;
+    _clipboardRead = null;
+    try {
+      await _eventQueue.clear();
+    } catch (_) {
+      throw AdtoError.configError(
+        'Opt-out saved but could not clear queued events',
+      );
+    }
   }
 
   @override
   Future<void> setEnabled(bool enabled) async {
     _ensureInitialized();
     final generation = _consentGeneration;
-    final saved = _sdkState.setEnabled(enabled);
     if (!enabled) {
-      // Stop sending. Queued events stay on the device and held link
-      // reports stay in memory, both sent if the user agrees again.
+      _discardReportsThrough = _linkArrivals;
       _consentGeneration++;
       _eventQueue.stop();
       _stopInstallRetries();
-      await saved;
+      final cleanup = _optOut = _saveAndClear();
+      await cleanup;
+      if (identical(_optOut, cleanup)) _optOut = null;
       return;
     }
-    if (!await saved || generation != _consentGeneration) return;
+    // Settled as the call arrives: a yes over an unreadable choice deletes
+    // what was stored, even if a foreground read could answer meanwhile. None
+    // is applied from here on, also when the deletion fails.
+    final mustClear = _sdkState.unreadable;
+    if (mustClear) _sdkState.answerUnreadable();
+    if (_optOut != null) await _optOut;
+    if (generation != _consentGeneration) return;
+    if (mustClear) {
+      // The unread choice may have been a denial, so nothing queued before
+      // this answer is sent. Cleared before the choice is saved: a process
+      // killed in between must not send it on the next start.
+      try {
+        await _eventQueue.clear();
+      } catch (_) {
+        // Readable already: another yes cleared and answered meanwhile.
+        if (_sdkState.unreadable) {
+          throw AdtoError.configError('Could not clear queued events');
+        }
+      }
+      if (generation != _consentGeneration) return;
+    }
+    // No link that arrived under a no, or an unread choice, is reported: those
+    // that came while this answer was clearing included.
+    if (_sdkState.denied) _discardReportsThrough = _linkArrivals;
+    final changed = await _sdkState.setEnabled(true);
+    if (!changed || generation != _consentGeneration) return;
     _eventQueue.start(sender: _postEventsBatch);
     unawaited(_eventQueue.flush());
     unawaited(_loadSdkConfig());
@@ -2798,7 +2997,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
     if (!_sdkState.enabled) return null;
     // By device when device data is on, else by the install id persisted
     // from the first-launch verdict.
+    final generation = _consentGeneration;
     final deviceId = await _deviceIdForTelemetry();
+    if (!_canSend(generation)) return null;
     final installId = _trackedInstallId;
     final String query;
     if (deviceId != null) {
@@ -2813,6 +3014,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         'GET',
         '/api/v1/attribution?$query',
         failure: 'Failed to fetch attribution',
+        stillWanted: () => _canSend(generation),
       );
       // organic installs are a 200 with matched:false —
       // the app can tell "organic" from "unknown".

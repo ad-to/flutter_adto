@@ -172,7 +172,7 @@ abstract interface class FlutterAdto {
   ///
   /// [customerId] is your user id; [name], [email] and [phone] are optional
   /// and stored server-side with the customer record. Later conversion and
-  /// custom events carry the id until [logout].
+  /// custom events carry the id until [logout] or an explicit opt-out.
   ///
   /// [gender]: The customer's gender, sent to Meta with the customer's
   /// other details.
@@ -254,23 +254,66 @@ abstract interface class FlutterAdto {
   Future<void> flush();
 
   /// Flush queued events and forget the customer identity set by [identify].
+  /// While the saved choice can't be read (see [setEnabled]), the logout is
+  /// recorded and applied once it can.
   Future<void> logout();
 
-  /// Turn all SDK collection off (false) or back on (true). The choice is
-  /// persisted, so it holds across restarts until changed.
+  /// Save the collection choice across launches, overriding [AdtoConfig.enabled].
   ///
-  /// While disabled the SDK sends nothing on its own: no click or app-open
-  /// reports, no install registration, no late claims, no pasteboard reads
-  /// and no device pings. Events you track are held in the on-disk queue for
-  /// up to 7 days, and incoming links are still parsed and delivered to
-  /// [onLinkClick], their click and open held in memory for this process.
-  /// Enabling again sends the held events, reports the held links and
-  /// registers the install if it never was: the store referrer still
-  /// attributes it deterministically, while the fingerprint window may have
-  /// passed. Events held longer than 7 days are dropped, never sent.
+  /// Before the first choice, a false config value queues events (including
+  /// [identify]) on disk and holds the last 10 link reports in this process.
+  /// Choosing true sends them. A flush drops events older than seven days.
+  ///
+  /// Choosing false stops collection immediately and saves the denial before
+  /// clearing queued events and held reports. It forgets the
+  /// customer, previous screen and last link open, and ignores tracking and
+  /// [identify] until enabled again. Choosing true resumes collection and
+  /// registers the install if needed. Call [identify] again to set a customer.
+  ///
+  /// Throws [AdtoError] of type [AdtoErrorType.configuration] if saving
+  /// the denial fails twice or clearing the queue fails. Collection stays
+  /// off in this process. Retry `setEnabled(false)` before enabling again.
+  /// An unsaved choice may be lost on restart, and the next launch can then
+  /// send the events queued earlier. With a saved denial, [initialize] retries
+  /// cleanup before starting and throws if it fails.
+  ///
+  /// If the saved choice exists but can't be read (file protection, an I/O or
+  /// permission error, an unknown storage folder), collection is off. The SDK
+  /// reads again when the app comes back to the foreground (unless this has
+  /// been called) and at the next start. [initialize] does not throw for it:
+  /// links still arrive, tracking and [identify] are ignored, and nothing
+  /// saved is sent, changed or deleted. A link opened meanwhile is never
+  /// reported, also after the choice has been read. A file that is not valid
+  /// JSON (a write cut short) gives the choice it still names; one that names
+  /// none (an empty file), or is valid JSON of the wrong shape, keeps
+  /// collection off until a call to this succeeds, so pass your consent
+  /// manager's answer here at every start. One warning per start is printed
+  /// even without [AdtoConfig.enableDebugLogging].
+  ///
+  /// Calling this over an unreadable choice is a new answer. When the call
+  /// succeeds, the events queued earlier have been discarded and are never
+  /// sent. Saving the choice and deleting those events are separate steps.
+  /// True deletes them first: if that fails it throws [AdtoError] of type
+  /// [AdtoErrorType.configuration] and replaces nothing stored; once they are
+  /// deleted it succeeds even if the yes can't be saved, and the next start
+  /// reads the previous saved choice again. False saves the denial first and
+  /// throws the same error if either step fails: a saved denial stays saved,
+  /// and the next start deletes the events. After a failed call collection
+  /// stays off in this process, so a later call tries again. That lasts for
+  /// this process only: if the app ends before a choice is saved, the next
+  /// launch reads the previous saved choice again, and a saved yes sends the
+  /// events still queued. [identify] and tracking calls are ignored until the
+  /// queue cleanup succeeds, including ones made after this call.
+  ///
+  /// While off, the SDK makes no automatic requests or pasteboard reads.
+  /// Parsed links still reach [onLinkClick] without server resolution.
+  /// Requests already sent can finish. Explicit calls such as [createLink]
+  /// and [resolveLink] still go out.
   Future<void> setEnabled(bool enabled);
 
-  /// Whether collection is enabled (see [setEnabled]). True by default.
+  /// Whether collection is on: the choice saved by [setEnabled], else
+  /// [AdtoConfig.enabled] (true by default). False while the saved choice
+  /// can't be read.
   Future<bool> isEnabled();
 
   /// The install verdict: the cached first-launch response, re-pulled from
