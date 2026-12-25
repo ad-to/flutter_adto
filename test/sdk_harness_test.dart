@@ -2772,6 +2772,139 @@ void main() {
         expect(claims().single['install_referrer'], click);
       },
     );
+
+    const playFailed = {'status': 'error'};
+
+    /// Relaunch [times] times and return every claim those launches sent.
+    Future<List<Map<String, dynamic>>> claimsOver(int times) async {
+      final all = <Map<String, dynamic>>[];
+      for (var i = 0; i < times; i++) {
+        await h.relaunch();
+        await launch();
+        all.addAll(claims());
+      }
+      return all;
+    }
+
+    test('a referrer Play answers with only on later launches is claimed once, '
+        'while the store keeps failing', () async {
+      h.installReferrers = {
+        'google_play': playFailed,
+        'samsung': samsungFailed,
+      };
+      await launch();
+      expect(installs().single, isNot(contains('install_referrer')));
+
+      h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+      final late = await claimsOver(6);
+      expect(late.single['install_referrer'], ad);
+      expect(late.single['referrer_store'], 'google_play');
+      expect(late.single['referrer_status'], 'error');
+      expect(h.installReferrerReads, 6);
+    });
+
+    test(
+      "after a claim under the store's status, its click is still claimed",
+      () async {
+        h.installReferrers = {
+          'google_play': playFailed,
+          'samsung': samsungFailed,
+        };
+        await launch();
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        expect((await claimsOver(2)).single['install_referrer'], ad);
+
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        final upgrade = (await claimsOver(2)).single;
+        expect(upgrade['install_referrer'], click);
+        expect(upgrade['referrer_status'], 'ok');
+      },
+    );
+
+    test(
+      'a late claim that fails on the network is sent by the next launch, once',
+      () async {
+        final server = h.answer!;
+        var offline = true;
+        h.answer = (r) async {
+          if (offline && r.url.path.endsWith('/claim')) {
+            throw http.ClientException('offline', r.url);
+          }
+          return server(r);
+        };
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        h.installReferrersHold = Completer<void>();
+        await launch(
+          const AdtoConfig(
+            apiKey: 'adto_0123456789abcdef0123456789abcdef',
+            baseUrl: 'https://api.adto.app',
+            linkRootDomain: 'adto.app',
+            installReferrerTimeout: Duration(milliseconds: 1),
+          ),
+        );
+        await Future<void>.delayed(const Duration(seconds: 1));
+        h.installReferrersHold!.complete();
+        h.installReferrersHold = null;
+        await h.settle();
+        expect(claims().single['install_referrer'], ad);
+
+        offline = false;
+        expect((await claimsOver(3)).single['install_referrer'], ad);
+      },
+    );
+
+    test(
+      'a referrer on a registration the server replayed is claimed once: the '
+      'server kept the first try, which may have had none',
+      () async {
+        final server = h.answer!;
+        h.answer = (r) async {
+          if (r.url.path != '/api/v1/app-installs') return server(r);
+          final verdict =
+              jsonDecode(
+                    File(
+                      'test/fixtures/wire/install-verdict-organic.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({...verdict, 'replayed': true}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        };
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        await launch();
+        expect(installs().single['install_referrer'], ad);
+        expect((await claimsOver(3)).single['install_referrer'], ad);
+      },
+    );
+
+    test(
+      'a sentinel written without referrer_sent counts as nothing sent',
+      () async {
+        File('${h.dir.path}/${InstallStateStore.fileName}').writeAsStringSync(
+          jsonEncode({
+            'v': 2,
+            'status': 'tracked',
+            'install_attempt_id': '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
+            'install_id': 'ins_1',
+            'attempt': 1,
+            'created_at': DateTime.now().toIso8601String(),
+            'referrer_claimed': false,
+            'referrer_status': 'error',
+            'referrer_launches': 1,
+            'asa_claimed': false,
+            'plugin_version': packageVersion,
+          }),
+        );
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        await launch();
+        expect(installs(), isEmpty);
+        expect(claims().single['install_referrer'], ad);
+        expect(await claimsOver(2), isEmpty);
+      },
+    );
   });
 
   group('a request without a connection', () {

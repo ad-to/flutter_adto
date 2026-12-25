@@ -1826,6 +1826,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
           installId: response.installId,
           referrerClaimed: outcome.referrer.isDefinitive,
           referrerStatus: outcome.referrer.status,
+          // A replayed verdict is the first try's: the server did not read
+          // this one's referrer.
+          referrerSent: outcome.referrer.hasReferrer && !response.replayed,
         );
 
         _log(
@@ -1839,11 +1842,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         // paste-control URL that beat the install id.
         final lateReferrer = outcome.lateReferrer;
         if (lateReferrer != null) {
-          unawaited(
-            lateReferrer.then(
-              (read) => _claimReferrer(read, missedRegistration: true),
-            ),
-          );
+          unawaited(lateReferrer.then(_claimReferrer));
         }
         final lateClipboard = outcome.lateClipboard;
         if (lateClipboard != null) {
@@ -2258,21 +2257,19 @@ final class FlutterAdtoImpl implements FlutterAdto {
   String? get _trackedInstallId =>
       _lastInstallId ?? _installState.current?.installId ?? _sdkState.installId;
 
-  /// Send a referrer read that happened after the registration, once its
-  /// status is final. The sentinel's `referrer_claimed` flag is written only
-  /// once the server acknowledged (Adjust's ack-gated install-referrer flag).
-  /// [missedRegistration] is for the answer the registration did not wait
-  /// for: its referrer goes now whatever the status, and a status that is not
-  /// final leaves the question open.
-  Future<void> _claimReferrer(
-    ReferrerResult referrer, {
-    bool missedRegistration = false,
-  }) async {
+  /// Send a referrer read that happened after the registration. A final
+  /// answer settles the question: the sentinel's `referrer_claimed` flag is
+  /// written only once the server acknowledged it (Adjust's ack-gated
+  /// install-referrer flag). A referrer whose status is not final goes only
+  /// while the server has none from this install (`referrer_sent`), and
+  /// leaves the question open.
+  Future<void> _claimReferrer(ReferrerResult referrer) async {
     final installId = _trackedInstallId;
     if (installId == null || _config == null) return;
-    if (_installState.current?.referrerClaimed == true) return;
+    final state = _installState.current;
+    if (state?.referrerClaimed == true) return;
     if (!referrer.isDefinitive &&
-        !(missedRegistration && referrer.hasReferrer)) {
+        (!referrer.hasReferrer || state?.referrerSent == true)) {
       return;
     }
     try {
@@ -2300,6 +2297,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // knows (404), settles the question.
       if (referrer.isDefinitive || verdict == null) {
         await _installState.markReferrerClaimed(referrer.status);
+      } else {
+        await _installState.markReferrerSent();
       }
       if (verdict == null) {
         _log('Install claim: unknown install, referrer retries stopped');
@@ -2379,11 +2378,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
           provider: config.installReferrerProvider,
           isAndroid: _isAndroid,
         );
-        if (read.result.isDefinitive) {
-          await _claimReferrer(read.result);
-        } else if (read.late != null) {
-          unawaited(read.late!.then(_claimReferrer));
-        }
+        await _claimReferrer(read.result);
+        final late = read.late;
+        if (late != null) unawaited(late.then(_claimReferrer));
       }
 
       if (Platform.isIOS &&
