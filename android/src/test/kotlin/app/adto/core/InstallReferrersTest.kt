@@ -190,6 +190,36 @@ class InstallReferrersTest {
     }
 
     @Test
+    fun theStoreThatInstalledTheAppIsMarkedEvenWhenItTimesOut() {
+        shadowOf(context.packageManager).setInstallSourceInfo(
+            context.packageName, "com.sec.android.app.samsungapps", "com.sec.android.app.samsungapps",
+        )
+        val release = CountDownLatch(1)
+        val pool = Executors.newCachedThreadPool()
+        try {
+            val orchestrator = InstallReferrerOrchestrator(context, pool) { asked ->
+                object : ReferrerReader(context) {
+                    override val store = asked
+                    override fun doRead(): MutableMap<String, Any> {
+                        if (asked == ReferrerStores.SAMSUNG) release.await(10, TimeUnit.SECONDS)
+                        return mutableMapOf("status" to ReferrerStatus.ORGANIC)
+                    }
+                }
+            }
+            val out = orchestrator.read(300, ReferrerStores.ALL)
+            val samsung = out[ReferrerStores.SAMSUNG] as Map<*, *>
+            assertEquals(ReferrerStatus.TIMEOUT, samsung["status"])
+            assertEquals(true, samsung["installer"])
+            for (other in ReferrerStores.ALL - ReferrerStores.SAMSUNG) {
+                assertFalse(other, (out[other] as Map<*, *>).containsKey("installer"))
+            }
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun orchestratorCutsOffALaggardAtTheDeadline() {
         val release = CountDownLatch(1)
         val slowAttempts = AtomicInteger(0)

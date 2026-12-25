@@ -32,6 +32,8 @@ import 'sdk_storage.dart';
 ///    "claimed" flag is written only after the server acknowledged the
 ///    claim (Adjust's ActivityState install-referrer flag is set only after
 ///    the sdk_click is sent).
+///  - `referrer_sent`: the server has a referrer from this install. A
+///    referrer whose status is not final is sent only while it has none.
 ///
 /// Pure JSON, best-effort I/O (never throws into app code), test-injectable
 /// directory like the other stores.
@@ -52,6 +54,7 @@ class InstallState {
     this.referrerClaimed = false,
     this.referrerStatus,
     this.referrerLaunches = 0,
+    this.referrerSent = false,
     this.asaClaimed = false,
     this.recoveredFrom,
     this.pluginVersion = packageVersion,
@@ -72,6 +75,10 @@ class InstallState {
   final bool referrerClaimed;
   final String? referrerStatus;
   final int referrerLaunches;
+
+  /// The server acknowledged a registration or a claim that carried a
+  /// referrer. False in a file written without it.
+  final bool referrerSent;
 
   /// Apple Search Ads token delivered (or not applicable) — same ack-gated
   /// pattern as the referrer, Branch retries the token every open until
@@ -98,6 +105,7 @@ class InstallState {
     bool? referrerClaimed,
     String? referrerStatus,
     int? referrerLaunches,
+    bool? referrerSent,
     bool? asaClaimed,
   }) {
     return InstallState(
@@ -115,6 +123,7 @@ class InstallState {
       referrerClaimed: referrerClaimed ?? this.referrerClaimed,
       referrerStatus: referrerStatus ?? this.referrerStatus,
       referrerLaunches: referrerLaunches ?? this.referrerLaunches,
+      referrerSent: referrerSent ?? this.referrerSent,
       asaClaimed: asaClaimed ?? this.asaClaimed,
       recoveredFrom: recoveredFrom,
       pluginVersion: pluginVersion,
@@ -138,6 +147,7 @@ class InstallState {
     'referrer_claimed': referrerClaimed,
     if (referrerStatus != null) 'referrer_status': referrerStatus,
     'referrer_launches': referrerLaunches,
+    'referrer_sent': referrerSent,
     'asa_claimed': asaClaimed,
     if (recoveredFrom != null) 'recovered_from': recoveredFrom,
     'plugin_version': pluginVersion,
@@ -171,6 +181,7 @@ class InstallState {
       referrerClaimed: json['referrer_claimed'] == true,
       referrerStatus: json['referrer_status'] as String?,
       referrerLaunches: (json['referrer_launches'] as num?)?.toInt() ?? 0,
+      referrerSent: json['referrer_sent'] == true,
       asaClaimed: json['asa_claimed'] == true,
       recoveredFrom: json['recovered_from'] as String?,
       pluginVersion: json['plugin_version'] as String? ?? packageVersion,
@@ -387,6 +398,7 @@ class InstallStateStore {
     required String? installId,
     required bool referrerClaimed,
     String? referrerStatus,
+    bool referrerSent = false,
     DateTime? now,
   }) async {
     final s = _current;
@@ -397,6 +409,7 @@ class InstallStateStore {
       installId: installId,
       referrerClaimed: referrerClaimed,
       referrerStatus: referrerStatus,
+      referrerSent: referrerSent,
       clearLastError: true,
     );
     await _persist(next);
@@ -423,6 +436,16 @@ class InstallStateStore {
     final s = _current;
     if (s == null) return null;
     final next = s.copyWith(referrerClaimed: true, referrerStatus: status);
+    await _persist(next);
+    return next;
+  }
+
+  /// Ack-gated like [markReferrerClaimed], for a referrer whose status is
+  /// not final: it does not go again, and the question stays open.
+  Future<InstallState?> markReferrerSent() async {
+    final s = _current;
+    if (s == null) return null;
+    final next = s.copyWith(referrerSent: true);
     await _persist(next);
     return next;
   }

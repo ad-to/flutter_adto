@@ -163,16 +163,7 @@ object AdtoDevice {
             @Suppress("DEPRECATION")
             info.versionCode.toLong()
         }
-        val installer = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                pm.getInstallSourceInfo(packageName).installingPackageName
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstallerPackageName(packageName)
-            }
-        } catch (_: Throwable) {
-            null
-        }
+        val installer = installerPackage(context)
         val payload = mutableMapOf<String, Any>(
             "firstInstallTime" to info.firstInstallTime,
             "lastUpdateTime" to info.lastUpdateTime,

@@ -1,22 +1,34 @@
 package app.adto.core
 
+import android.annotation.TargetApi
+import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.os.SystemClock
 import com.android.installreferrer.api.InstallReferrerClient
 import com.android.installreferrer.api.InstallReferrerClient.InstallReferrerResponse
 import com.android.installreferrer.api.InstallReferrerStateListener
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Install-referrer readers for every store the SDK knows, run in
@@ -25,11 +37,12 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  *   { "<store>": { status, referrer?, clickTs?, installBeginTs?,
  *                  clickServerTs?, installBeginServerTs?, installVersion?,
- *                  instant?, attempts, waitMs, error? } }
+ *                  instant?, installer?, attempts, waitMs, error? } }
  *
  * Stores: google_play | huawei | samsung | xiaomi | vivo. Only the stores
  * that were asked for appear; every entry carries `status`, `attempts` and
- * `waitMs`. Epochs are milliseconds. Status vocabulary (shared with the
+ * `waitMs`, and the store that installed the app has `installer: true`.
+ * Epochs are milliseconds. Status vocabulary (shared with the
  * server's install row):
  *
  *   ok                    a non-empty referrer was read
@@ -50,7 +63,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * each attempt watchdog-bounded so a service that never calls back cannot
  * hang the read); Huawei and Vivo are plain ContentProvider / resolver
  * calls that need no SDK; Samsung and Xiaomi are reached by reflection so the
- * host app decides whether to ship those libraries.
+ * host app decides whether to ship those libraries, and get a context that
+ * keeps what they throw away from the app ([GuardedBindingContext]).
  */
 internal object ReferrerStores {
     const val GOOGLE_PLAY = "google_play"
@@ -123,7 +137,11 @@ private fun statusEntry(status: String, error: String? = null): MutableMap<Strin
     return entry
 }
 
-private fun describe(t: Throwable): String = "${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
+/** What [t] was; for a library method called by reflection, what the method threw. */
+private fun describe(t: Throwable): String {
+    val cause = (t as? InvocationTargetException)?.targetException ?: t
+    return "${cause.javaClass.simpleName}: ${cause.message ?: ""}".trim()
+}
 
 /** One store's reader. [read] runs on a pool thread and never throws. */
 internal abstract class ReferrerReader(protected val context: Context) {
@@ -406,9 +424,9 @@ internal class ReflectiveClientSpec(
 
 internal val SAMSUNG_SPEC = ReflectiveClientSpec(
     store = ReferrerStores.SAMSUNG,
-    clientClass = "com.sec.android.app.samsungapps.installreferrer.api.InstallReferrerClient",
-    listenerClass = "com.sec.android.app.samsungapps.installreferrer.api.InstallReferrerStateListener",
-    responseClass = "com.sec.android.app.samsungapps.installreferrer.api.InstallReferrerClient\$InstallReferrerResponse",
+    clientClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerClient",
+    listenerClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerStateListener",
+    responseClass = "com.samsung.android.sdk.sinstallreferrer.api.InstallReferrerClient\$InstallReferrerResponse",
     setupFinishedMethod = "onInstallReferrerSetupFinished",
     disconnectedMethod = "onInstallReferrerServiceDisconnected",
     timeoutMs = 2000L, // Adjust: Samsung read capped at 2 s
@@ -425,13 +443,85 @@ internal val XIAOMI_SPEC = ReflectiveClientSpec(
 )
 
 /**
+ * The context a store library gets. Samsung's library calls Galaxy Store from
+ * its service callback and catches only RemoteException, so anything else
+ * the store answers with (a SecurityException, say) is thrown on the main
+ * thread and takes the app down. The callbacks of a service bound through
+ * this context run inside a try/catch that hands what they throw to
+ * [onFailure], and off the main thread, because that call blocks until the
+ * store returns.
+ *
+ * The libraries keep [getApplicationContext] and use the three-argument
+ * [bindService], so those are the ones that lead here.
+ */
+private class GuardedBindingContext(
+    base: Context,
+    threads: ThreadFactory,
+    private val onFailure: (Throwable) -> Unit,
+) : ContextWrapper(base.applicationContext ?: base) {
+    private val guards = ConcurrentHashMap<ServiceConnection, Guard>()
+
+    // One thread, so the callbacks keep their order; it ends when idle.
+    private val callbacks = ThreadPoolExecutor(
+        1, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(), threads,
+    ).apply { allowCoreThreadTimeOut(true) }
+
+    override fun getApplicationContext(): Context = this
+
+    override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean =
+        super.bindService(service, guards.getOrPut(conn) { Guard(conn) }, flags)
+
+    override fun unbindService(conn: ServiceConnection) {
+        val guard = guards.remove(conn)
+        guard?.ended = true
+        super.unbindService(guard ?: conn)
+    }
+
+    private inner class Guard(private val target: ServiceConnection) : ServiceConnection {
+        @Volatile
+        var ended = false
+
+        override fun onServiceConnected(name: ComponentName, service: IBinder) =
+            deliver { target.onServiceConnected(name, service) }
+
+        override fun onServiceDisconnected(name: ComponentName) = deliver { target.onServiceDisconnected(name) }
+
+        @TargetApi(26)
+        override fun onBindingDied(name: ComponentName) = deliver { target.onBindingDied(name) }
+
+        @TargetApi(28)
+        override fun onNullBinding(name: ComponentName) = deliver { target.onNullBinding(name) }
+
+        private fun deliver(callback: () -> Unit) {
+            try {
+                callbacks.execute {
+                    if (ended) return@execute // unbound meanwhile: nobody is waiting
+                    try {
+                        callback()
+                    } catch (t: Throwable) {
+                        onFailure(t)
+                    }
+                }
+            } catch (t: Throwable) {
+                onFailure(t) // no thread to hand it to; this one is the main thread
+            }
+        }
+    }
+}
+
+/**
  * One attempt against a Play-shaped client via reflection: newBuilder(context)
  * → build() → startConnection(listener proxy) → getInstallReferrer() →
  * endConnection(). Response codes mirror Play's (OK 0, SERVICE_DISCONNECTED
  * -1, SERVICE_UNAVAILABLE 1, FEATURE_NOT_SUPPORTED 2, DEVELOPER_ERROR 3);
  * the library's own constants are read when present.
  */
-internal class ReflectiveReferrerReader(context: Context, private val spec: ReflectiveClientSpec) : ReferrerReader(context) {
+internal class ReflectiveReferrerReader(
+    context: Context,
+    private val spec: ReflectiveClientSpec,
+    /** For the library's callbacks; a test seam. */
+    private val callbackThreads: ThreadFactory = AdtoDevice.DaemonThreadFactory(),
+) : ReferrerReader(context) {
     override val store = spec.store
 
     override fun doRead(): MutableMap<String, Any> {
@@ -440,12 +530,17 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
         val codes = responseCodes()
         attempts.set(1)
 
-        val builder = newBuilder(clientCls)
+        val latch = CountDownLatch(1)
+        val code = AtomicInteger(NO_CALLBACK)
+        val failure = AtomicReference<Throwable>()
+        val guarded = GuardedBindingContext(context, callbackThreads) {
+            failure.compareAndSet(null, it)
+            latch.countDown()
+        }
+        val builder = newBuilder(clientCls, guarded)
         val client = builder.javaClass.getMethod("build").invoke(builder)
             ?: return statusEntry(ReferrerStatus.ERROR, "build() returned null")
 
-        val latch = CountDownLatch(1)
-        val code = AtomicInteger(NO_CALLBACK)
         val listener = Proxy.newProxyInstance(listenerCls.classLoader, arrayOf(listenerCls)) { proxy, method, args ->
             when (method.name) {
                 spec.setupFinishedMethod -> {
@@ -469,7 +564,11 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
             if (!latch.await(spec.timeoutMs, TimeUnit.MILLISECONDS)) {
                 return statusEntry(ReferrerStatus.TIMEOUT, "no callback within ${spec.timeoutMs} ms")
             }
-            return when (val c = code.get()) {
+            val c = code.get()
+            if (c == NO_CALLBACK) {
+                failure.get()?.let { return statusEntry(ReferrerStatus.ERROR, describe(it)) }
+            }
+            return when (c) {
                 codes.ok -> {
                     val details = clientCls.getMethod("getInstallReferrer").invoke(client)
                         ?: return statusEntry(ReferrerStatus.ORGANIC)
@@ -496,7 +595,7 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
     }
 
     /** `Client.newBuilder(context)` — a Java static, or a Kotlin companion function. */
-    private fun newBuilder(clientCls: Class<*>): Any {
+    private fun newBuilder(clientCls: Class<*>, context: Context): Any {
         try {
             val m = clientCls.getMethod("newBuilder", Context::class.java)
             if (java.lang.reflect.Modifier.isStatic(m.modifiers)) return m.invoke(null, context)!!
@@ -553,6 +652,7 @@ internal class InstallReferrerOrchestrator(
 ) {
     fun read(timeoutMs: Long, stores: List<String>): Map<String, Any> {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        val installer = installerPackage(context)
         val readers = stores.distinct().mapNotNull(readerFor)
         val futures: List<Pair<ReferrerReader, Future<Map<String, Any>>>> = readers.map { reader ->
             reader to pool.submit<Map<String, Any>> { reader.read() }
@@ -560,7 +660,7 @@ internal class InstallReferrerOrchestrator(
         val out = LinkedHashMap<String, Any>()
         for ((reader, future) in futures) {
             val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-            out[reader.store] = try {
+            val entry: Map<String, Any> = try {
                 future.get(remaining, TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {
                 reader.cancel()
@@ -578,11 +678,23 @@ internal class InstallReferrerOrchestrator(
                     "waitMs" to reader.elapsedMs(),
                 )
             }
+            // The SDK reads again later when the store that installed the app has not answered.
+            out[reader.store] =
+                if (installer != null && installer == STORE_PACKAGES[reader.store]) entry + ("installer" to true) else entry
         }
         return out
     }
 
     private companion object {
+        /** The package each store installs apps as. */
+        val STORE_PACKAGES = mapOf(
+            ReferrerStores.GOOGLE_PLAY to PlayReferrerReader.PLAY_STORE_PACKAGE,
+            ReferrerStores.HUAWEI to "com.huawei.appmarket",
+            ReferrerStores.SAMSUNG to "com.sec.android.app.samsungapps",
+            ReferrerStores.XIAOMI to "com.xiaomi.mipicks",
+            ReferrerStores.VIVO to "com.vivo.appstore",
+        )
+
         fun defaultReader(context: Context, store: String): ReferrerReader? = when (store) {
             ReferrerStores.GOOGLE_PLAY -> PlayReferrerReader(context)
             ReferrerStores.HUAWEI -> HuaweiReferrerReader(context)
@@ -592,6 +704,18 @@ internal class InstallReferrerOrchestrator(
             else -> null // unknown store names are silently left out of the result
         }
     }
+}
+
+/** The package that installed this app, null when the system does not say. */
+internal fun installerPackage(context: Context): String? = try {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+    } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getInstallerPackageName(context.packageName)
+    }
+} catch (_: Throwable) {
+    null
 }
 
 /** Whether a package is installed and visible (needs a `<queries>` entry on API 30+). */

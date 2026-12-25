@@ -109,10 +109,15 @@ class ReferrerRead {
 /// Reads every store's install referrer through the native plugin and picks
 /// the one the install registration carries.
 ///
-/// Winner rule (Branch `InstallReferrers.kt`): among stores that returned a
-/// non-empty referrer, the latest `installBeginTimestamp` wins; Google Play
-/// wins ties and unknown timestamps. Meta's provider stays on its own
-/// channel call (it is a click record, not a store referrer).
+/// Winner rule: among stores that returned a non-empty referrer, one that
+/// names a click (`adto_click`) beats one that does not; then the latest
+/// `installBeginTimestamp` wins (Branch `InstallReferrers.kt`), and Google
+/// Play wins ties and unknown timestamps. While the store that installed the
+/// app has not answered (a transient status), only a referrer that names a
+/// click settles the read: otherwise the result carries that store's status,
+/// with another store's referrer if there is one, so the registration sends
+/// it and a later launch reads again. Meta's provider stays on its own channel
+/// call (it is a click record, not a store referrer).
 class InstallReferrerService {
   InstallReferrerService({IdentifierChannel? channel})
     : _channel = channel ?? IdentifierChannel();
@@ -231,11 +236,15 @@ class InstallReferrerService {
     return pickWinner(raw, waitMs: waitMs);
   }
 
+  /// The click a referrer names, as the server reads it.
+  static final RegExp _clickTag = RegExp(r'adto_click=[A-Za-z0-9_-]');
+
   /// Pure winner selection over every store's read.
   static ReferrerResult pickWinner(
     Map<String, StoreReferrer> all, {
     int? waitMs,
   }) {
+    bool namesClick(StoreReferrer s) => _clickTag.hasMatch(s.referrer!);
     final candidates =
         all.values
             .where(
@@ -244,12 +253,19 @@ class InstallReferrerService {
                   !ReferrerResult.isOrganicReferrer(s.referrer),
             )
             .toList();
+    // The store that installed the app, when it still owes its answer.
+    final owed =
+        all.values
+            .where((s) => s.installer && !ReferrerStatus.isDefinitive(s.status))
+            .firstOrNull;
     final totalWait =
         waitMs ??
         all.values.fold<int>(0, (m, s) => s.waitMs > m ? s.waitMs : m);
     final totalAttempts = all.values.fold<int>(0, (m, s) => m + s.attempts);
     if (candidates.isNotEmpty) {
       candidates.sort((a, b) {
+        final clickA = namesClick(a);
+        if (clickA != namesClick(b)) return clickA ? -1 : 1;
         final ta = a.installBeginTs ?? 0;
         final tb = b.installBeginTs ?? 0;
         if (ta != tb) return tb.compareTo(ta); // latest install-begin first
@@ -259,7 +275,7 @@ class InstallReferrerService {
       });
       final w = candidates.first;
       return ReferrerResult(
-        status: ReferrerStatus.ok,
+        status: owed == null || namesClick(w) ? ReferrerStatus.ok : owed.status,
         store: w.store,
         referrer: w.referrer!.trim(),
         clickTs: w.clickTs,
@@ -273,10 +289,11 @@ class InstallReferrerService {
         all: all,
       );
     }
-    // No referrer anywhere: Play's own status describes the read (organic,
-    // feature_not_supported, …); without a Play entry take the first one.
+    // No referrer: the owed store's status describes the read, else Play's
+    // own (organic, feature_not_supported, …), else the first one.
     final play = all['google_play'];
-    final primary = play ?? (all.values.isEmpty ? null : all.values.first);
+    final primary =
+        owed ?? play ?? (all.values.isEmpty ? null : all.values.first);
     if (primary == null) {
       return ReferrerResult.none(
         ReferrerStatus.notAvailable,

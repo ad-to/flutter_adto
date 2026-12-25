@@ -43,6 +43,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the latest identical `identify` after a restart no longer queues it twice.
 - In-app and platform links reach `onLinkClick` in arrival order even when the first
   link takes longer to resolve.
+- **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
+  that Samsung's library does not have. This concerns only apps that add the store's library. A
+  Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow
+  one does not hold the main thread.
+- **Android: release builds lost the Samsung and Xiaomi referrers.** Code shrinking (R8, on by
+  default in Flutter) removed the classes the SDK looks up by name in both store libraries. The
+  plugin now ships the keep rules; apps change nothing. This concerns only apps that add the
+  store's library.
+- **Android: a referrer without AdTo's click could win over the one that has it.** When stores
+  answer differently, a referrer that names a click now wins; before, the later install time
+  alone decided.
+- **Android: a store that was slow on the first launch was not asked again.** When the store that
+  installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
+  launches read again, at most five times.
 
 ## [1.5.1] - 2026-12-24
 

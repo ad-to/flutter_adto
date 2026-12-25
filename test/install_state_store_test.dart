@@ -247,6 +247,34 @@ void main() {
     },
   );
 
+  test('referrer_sent survives a restart, is false in a file without it, and '
+      'starts over with a recovery and a reinstall', () async {
+    Future<bool> sent() async {
+      await restart();
+      return (await store.load())!.referrerSent;
+    }
+
+    await store.begin(packageFirstInstallTs: 1000);
+    await store.markTracked(installId: 'i', referrerClaimed: false);
+    expect(await sent(), isFalse);
+    await store.markReferrerSent();
+    expect(await sent(), isTrue);
+
+    final file = File('${tempDir.path}/${InstallStateStore.fileName}');
+    final json = jsonDecode(await file.readAsString()) as Map;
+    expect(json['v'], 2, reason: 'an older SDK still reads the file');
+    await file.writeAsString(jsonEncode(json..remove('referrer_sent')));
+    expect(await sent(), isFalse);
+
+    await store.markReferrerSent();
+    await store.beginRecovery('i');
+    expect(await sent(), isFalse);
+
+    await store.markReferrerSent();
+    final reinstalled = await store.begin(packageFirstInstallTs: 2000);
+    expect(reinstalled.state!.referrerSent, isFalse);
+  });
+
   test('uuidV4 is version 4 / variant 1 and unique', () {
     final a = uuidV4();
     final b = uuidV4();
