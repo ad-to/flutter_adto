@@ -14,9 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   previous screen are forgotten, and tracking and `identify` are ignored until you enable
   collection again; call `identify` again then. What 1.5.0 or 1.5.1 held under a saved no is
   deleted at the first start after the upgrade. With `enabled: false` and no choice yet,
-  activity still waits for the first choice.
+  activity still waits for the first choice: if you call `setEnabled(false)` at start to mean
+  "not asked yet", use `enabled: false` instead.
 - **`setEnabled` can throw an `AdtoError` of type `configuration`** when it can't save a no or
-  clear the queue. Collection stays off in this process; call it again. A choice that was never
+  clear the queue, so handle the error, also where you don't `await` it. Collection stays off
+  in this process; call it again. A choice that was never
   saved ends with the process, and the next launch can send the events queued earlier. Under a
   saved no, `initialize` also throws if it can't clear them.
 - **A saved choice that can't be read turns collection off** (a file error, or a storage folder
@@ -27,7 +29,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the choice can be read, and a link opened meanwhile is never reported.
 - A damaged state file keeps the choice it still names. One that names none keeps collection
   off until a `setEnabled` call succeeds, so pass your consent manager's answer to it at every
-  start. Over an unreadable choice, `setEnabled(true)` first deletes the events stored earlier.
+  start. An app without a consent manager calls `setEnabled(true)` when `isEnabled()` is false
+  and nobody opted out. Over an unreadable choice, `setEnabled(true)` first deletes the events
+  stored earlier.
 
 ### Fixed
 

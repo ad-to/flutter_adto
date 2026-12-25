@@ -235,8 +235,9 @@ If saving fails twice or clearing the queue fails, the call throws an `AdtoError
 of type `configuration`. Collection stays off in this process. Retry
 `await adto.setEnabled(false)` before enabling again. If the denial was never saved,
 the next launch may use the previous choice or the starting value, with the events
-queued earlier still stored, and can send them. A saved denial overrides that value. On startup, `initialize` clears any leftover events without
-sending them and throws if cleanup still fails.
+queued earlier still stored, and can send them. If it was saved, it stays in force:
+at the next start `initialize` clears any leftover events without sending them, and
+throws if cleanup still fails.
 
 Enabling again resumes collection and registers the install if needed. Call `identify`
 again if you want new events associated with a customer.
@@ -254,7 +255,9 @@ A file that is not valid JSON (a write cut short) gives the choice it still name
 that names none (an empty file, the usual result of an interrupted write), or is valid
 JSON of the wrong shape, keeps collection off on every start until a `setEnabled` call
 succeeds. **If you use a consent manager, pass its answer to `setEnabled`
-at every start**, so such a file doesn't leave a consenting user untracked.
+at every start**, so such a file doesn't leave a consenting user untracked. An app
+without a consent manager calls `setEnabled(true)` when `isEnabled()` is `false` and
+nobody opted out.
 
 The SDK prints one warning per start in either case, even without `enableDebugLogging`.
 

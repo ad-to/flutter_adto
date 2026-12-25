@@ -2939,11 +2939,11 @@ void main() {
         final before = h.installReferrerReads;
         await h.relaunch();
         await launch();
-        await h.until(
-          () =>
-              h.installReferrerReads > before ||
-              h.installReferrerReads >= reads,
-        );
+        if (h.installReferrerReads == before && before < reads) {
+          await h.until(() => h.installReferrerReads > before);
+          // The claim, if there is one, follows the read.
+          await h.settle();
+        }
         all.addAll(claims());
       }
       return all;
