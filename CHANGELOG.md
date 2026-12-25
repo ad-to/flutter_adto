@@ -11,6 +11,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
   that Samsung's library does not have, so it read `not_available` in every app.
+- **Android: release builds lost the Samsung and Xiaomi referrers.** Code shrinking (R8, on by
+  default in Flutter) removed the classes the SDK looks up by name in both store libraries. The
+  plugin now ships the keep rules; apps change nothing.
 
 ## [1.5.1] - 2026-12-24
 

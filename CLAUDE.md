@@ -45,6 +45,8 @@ the Kotlin and Swift.
   `AdtoKeychain.swift`, `AdtoInstallDates.swift` and
   `AdtoPasteTargetView.swift`. Keep Flutter out of them, change them here
   first, then sync. The plugin classes only map the channel onto them.
+  `android/consumer-rules.pro` and `tool/check_r8_keeps.sh` are shared the
+  same way: a class or method looked up by name needs a line in both.
 - Custom-scheme links are recognised by their `adto_l=<username>/<slug>` tag,
   never by the URL's shape (only `adto://` is accepted untagged).
 - Version bumps touch `pubspec.yaml`, `lib/src/version.dart`, the podspec and

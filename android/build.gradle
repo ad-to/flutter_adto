@@ -68,6 +68,9 @@ android {
 
     defaultConfig {
         minSdk 24
+        // What the Samsung and Xiaomi referrer readers look up by name, so an
+        // app's R8 keeps it (shared with the React Native SDK).
+        consumerProguardFiles 'consumer-rules.pro'
     }
 
     compileOptions {
