@@ -408,8 +408,7 @@ internal class VivoReferrerReader(context: Context) : ReferrerReader(context) {
  * Shape of a Play-style client reached by reflection (Samsung Galaxy Store,
  * Xiaomi GetApps). The libraries are NOT compile dependencies: the host app
  * adds them when it ships through those stores, and the reader reports
- * `not_available` when the classes are missing (checked up front, so no
- * NoClassDefFoundError has to be caught).
+ * `not_available` when the classes are missing (`read()` catches that).
  */
 internal class ReflectiveClientSpec(
     val store: String,

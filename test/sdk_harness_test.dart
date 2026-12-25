@@ -2323,6 +2323,45 @@ void main() {
       );
     }
 
+    test('the metadata goes as it was at the call', () async {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      await FlutterAdto().initialize(config);
+      final nested = <String, dynamic>{'colour': 'red'};
+      final list = <dynamic>[nested];
+      final metadata = <String, dynamic>{'campaign': 'spring', 'items': list};
+      final created = FlutterAdto().createLink(
+        slug: 'spring',
+        metadata: metadata,
+      );
+      metadata['campaign'] = 'summer';
+      nested['colour'] = 'blue';
+      list.add('more');
+      await created;
+      expect(sent('/api/v1/links')['metadata'], {
+        'campaign': 'spring',
+        'items': [
+          {'colour': 'red'},
+        ],
+      });
+    });
+
+    test(
+      'metadata that JSON cannot carry fails the call as it was made',
+      () async {
+        FlutterAdtoImpl.debugIsAndroid = true;
+        await FlutterAdto().initialize(config);
+        final metadata = <String, dynamic>{'since': DateTime.utc(2000)};
+        final created = FlutterAdto().createLink(
+          slug: 'spring',
+          metadata: metadata,
+        );
+        // Too late: the call has read the map.
+        metadata.clear();
+        await expectLater(created, throwsA(isA<JsonUnsupportedObjectError>()));
+        expect(h.paths, isNot(contains('POST /api/v1/links')));
+      },
+    );
+
     test(
       'an app name the server would refuse the link for is left out',
       () async {
@@ -2365,7 +2404,8 @@ void main() {
         [
           'Android App Links: go.acme.app is not verified. Its links open this '
               'app on this phone only because the user chose that in the '
-              "phone's settings.",
+              "phone's settings, unless opening supported links is turned off "
+              'for the app.',
         ],
       );
     });
@@ -2713,6 +2753,40 @@ void main() {
       },
     );
   }
+
+  test(
+    'a replayed verdict already credited to the copied link makes no claim',
+    () async {
+      FlutterAdtoImpl.debugIsIOS = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsIOS = null);
+      h.pasteboardChangeCount = 7;
+      h.pasteboardUrl = 'https://demo.adto.app/invite?adto_click=c1';
+      addTearDown(() => FlutterAdto().dispose());
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/app-installs') return null;
+        final verdict =
+            jsonDecode(
+                  File(
+                    'test/fixtures/wire/install-verdict-matched.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            ...verdict,
+            'match_source': 'clipboard',
+            'replayed': true,
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      expect(h.paths.where((p) => p.endsWith('/claim')), isEmpty);
+      expect(h.pasteboardClears, 1);
+    },
+  );
 
   group('each pasteboard read keeps its own mark', () {
     const link = 'https://demo.adto.app/invite?adto_click=c1';

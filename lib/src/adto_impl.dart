@@ -1071,6 +1071,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
     String? adgroup,
     String? creative,
   }) async {
+    _ensureInitialized();
+    // Copied as it is now, before the wait for the app's name: the app may
+    // change its map right after the call.
+    final metadataCopy =
+        metadata == null
+            ? null
+            : jsonDecode(jsonEncode(metadata)) as Map<String, dynamic>;
     final json = await _api(
       'POST',
       '/api/v1/links',
@@ -1078,7 +1085,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         'slug': slug,
         ..._linkFields(
           target: target,
-          metadata: metadata,
+          metadata: metadataCopy,
           appId: appId,
           iosDeepLinkPath: iosDeepLinkPath,
           androidDeepLinkPath: androidDeepLinkPath,
@@ -1211,7 +1218,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
             'verified' => null,
             null => '$host is not declared in the manifest intent filter.',
             'selected' =>
-              "$host is not verified. Its links open this app on this phone only because the user chose that in the phone's settings.",
+              "$host is not verified. Its links open this app on this phone only because the user chose that in the phone's settings, unless opening supported links is turned off for the app.",
             _ => '$host is not verified, so its links open the browser.',
           };
           if (problem != null) warnings.add('Android App Links: $problem');
@@ -1925,9 +1932,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
         );
 
         if (!_canSend(generation)) return const _InstallRun.settled();
-        // What a replayed registration carried and the server has not read
-        // is claimed now. A referrer that is not final waits for the next
-        // launch, which asks the stores again.
+        // A store referrer or copied link that a replayed registration
+        // carried, and the server has not read, is claimed now. A referrer
+        // that is not final waits for the next launch, which asks the stores
+        // again.
         if (referrerUnseen && outcome.referrer.isDefinitive) {
           unawaited(_claimReferrer(outcome.referrer, generation));
         }
