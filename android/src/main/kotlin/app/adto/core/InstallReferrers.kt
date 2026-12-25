@@ -22,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -455,13 +456,14 @@ internal val XIAOMI_SPEC = ReflectiveClientSpec(
  */
 private class GuardedBindingContext(
     base: Context,
+    threads: ThreadFactory,
     private val onFailure: (Throwable) -> Unit,
 ) : ContextWrapper(base.applicationContext ?: base) {
     private val guards = ConcurrentHashMap<ServiceConnection, Guard>()
 
     // One thread, so the callbacks keep their order; it ends when idle.
     private val callbacks = ThreadPoolExecutor(
-        1, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(), AdtoDevice.DaemonThreadFactory(),
+        1, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(), threads,
     ).apply { allowCoreThreadTimeOut(true) }
 
     override fun getApplicationContext(): Context = this
@@ -491,13 +493,17 @@ private class GuardedBindingContext(
         override fun onNullBinding(name: ComponentName) = deliver { target.onNullBinding(name) }
 
         private fun deliver(callback: () -> Unit) {
-            callbacks.execute {
-                if (ended) return@execute // unbound meanwhile: nobody is waiting
-                try {
-                    callback()
-                } catch (t: Throwable) {
-                    onFailure(t)
+            try {
+                callbacks.execute {
+                    if (ended) return@execute // unbound meanwhile: nobody is waiting
+                    try {
+                        callback()
+                    } catch (t: Throwable) {
+                        onFailure(t)
+                    }
                 }
+            } catch (t: Throwable) {
+                onFailure(t) // no thread to hand it to; this one is the main thread
             }
         }
     }
@@ -510,7 +516,12 @@ private class GuardedBindingContext(
  * -1, SERVICE_UNAVAILABLE 1, FEATURE_NOT_SUPPORTED 2, DEVELOPER_ERROR 3);
  * the library's own constants are read when present.
  */
-internal class ReflectiveReferrerReader(context: Context, private val spec: ReflectiveClientSpec) : ReferrerReader(context) {
+internal class ReflectiveReferrerReader(
+    context: Context,
+    private val spec: ReflectiveClientSpec,
+    /** For the library's callbacks; a test seam. */
+    private val callbackThreads: ThreadFactory = AdtoDevice.DaemonThreadFactory(),
+) : ReferrerReader(context) {
     override val store = spec.store
 
     override fun doRead(): MutableMap<String, Any> {
@@ -522,7 +533,7 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
         val latch = CountDownLatch(1)
         val code = AtomicInteger(NO_CALLBACK)
         val failure = AtomicReference<Throwable>()
-        val guarded = GuardedBindingContext(context) {
+        val guarded = GuardedBindingContext(context, callbackThreads) {
             failure.compareAndSet(null, it)
             latch.countDown()
         }

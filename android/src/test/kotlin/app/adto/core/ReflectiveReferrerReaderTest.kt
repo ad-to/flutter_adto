@@ -16,6 +16,7 @@ import android.os.Parcel
 import com.miui.referrer.IGetAppsReferrerService
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,7 +169,7 @@ class ReflectiveReferrerReaderTest {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { _, t -> uncaught = t }
         try {
-            val entry = read(SAMSUNG_SPEC.withTimeout(200), held, gaveUp::countDown)
+            val entry = read(SAMSUNG_SPEC.withTimeout(200), held, onDone = gaveUp::countDown)
             connecting!!.takeIf { it != Thread.currentThread() }?.join(5000)
             shadowOf(Looper.getMainLooper()).idle()
 
@@ -178,6 +179,20 @@ class ReflectiveReferrerReaderTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previous)
         }
+    }
+
+    @Test
+    fun aCallbackThreadThatCannotStartIsAnErrorNotACrash() {
+        // The connection callback arrives on the main thread and is handed to
+        // another one: a process out of threads must not die there either.
+        installGalaxyStore(galaxyStore(Bundle()))
+        val noThreads = ThreadFactory { throw OutOfMemoryError("unable to create native thread") }
+
+        val entry = read(SAMSUNG_SPEC, threads = noThreads)
+
+        assertEquals("$entry", ReferrerStatus.ERROR, entry["status"])
+        assertEquals("OutOfMemoryError: unable to create native thread", entry["error"])
+        assertNothingLeftBound()
     }
 
     @Test
@@ -294,13 +309,14 @@ class ReflectiveReferrerReaderTest {
     private fun read(
         spec: ReflectiveClientSpec,
         from: Context = context,
+        threads: ThreadFactory = AdtoDevice.DaemonThreadFactory(),
         onDone: () -> Unit = {},
     ): Map<String, Any> {
         val pool = Executors.newSingleThreadExecutor()
         try {
             val entry = pool.submit<Map<String, Any>> {
                 try {
-                    ReflectiveReferrerReader(from, spec).read()
+                    ReflectiveReferrerReader(from, spec, threads).read()
                 } finally {
                     onDone()
                 }
