@@ -80,13 +80,11 @@ class AdtoConfig {
   /// The core package never reads it.
   final AdvertisingIdProvider? advertisingIdProvider;
 
-  /// Whether collection is on before the app has called
-  /// `setEnabled` (default true). Pass false to wait for the user's
-  /// consent: until `setEnabled(true)` the SDK makes no request of its own
-  /// and never reads the pasteboard, holds events on the device, and keeps
-  /// the click and open of a link that opened the app to report on
-  /// consent. Links still reach `onLinkClick`. The app's `setEnabled`
-  /// choice is stored and wins over this value on every later launch.
+  /// Whether collection starts enabled (default true). With false, the SDK
+  /// holds events on disk and link reports in memory until the first choice.
+  /// `setEnabled(true)` sends them and a `setEnabled(false)` that succeeds
+  /// discards them.
+  /// Links still reach `onLinkClick`. The saved choice wins on later launches.
   final bool enabled;
 
   /// A check, not a switch: [apiKey] alone decides which account (live or

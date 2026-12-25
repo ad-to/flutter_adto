@@ -44,3 +44,13 @@ kotlin {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
+
+// The store libraries an app adds itself (Samsung Galaxy Store, Xiaomi
+// GetApps). CI sets ORG_GRADLE_PROJECT_adtoStoreLibs=true and checks the
+// release APK with tool/check_r8_keeps.sh.
+if (project.hasProperty('adtoStoreLibs')) {
+    dependencies {
+        implementation 'store.galaxy.samsung.installreferrer:samsung_galaxystore_install_referrer:4.0.0'
+        implementation 'com.miui.referrer:homereferrer:1.0.0.7'
+    }
+}

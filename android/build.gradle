@@ -68,6 +68,9 @@ android {
 
     defaultConfig {
         minSdk 24
+        // What the Samsung and Xiaomi referrer readers look up by name, so an
+        // app's R8 keeps it (shared with the React Native SDK).
+        consumerProguardFiles 'consumer-rules.pro'
     }
 
     compileOptions {
@@ -129,4 +132,8 @@ dependencies {
     // ships through those stores adds the library itself and everyone else
     // builds without it (Branch's compileOnly posture without the compile
     // dependency).
+
+    // The tests run the two readers against the real libraries.
+    testImplementation 'store.galaxy.samsung.installreferrer:samsung_galaxystore_install_referrer:4.0.0'
+    testImplementation 'com.miui.referrer:homereferrer:1.0.0.7'
 }

@@ -41,10 +41,10 @@ void main() {
     );
   });
 
-  test('the newest CHANGELOG entry is the package version', () {
+  test('the newest released CHANGELOG entry is the package version', () {
     final changelog = File('CHANGELOG.md').readAsStringSync();
     final match = RegExp(
-      r'^## \[([^\]]+)\]',
+      r'^## \[(?!Unreleased\])([^\]]+)\]',
       multiLine: true,
     ).firstMatch(changelog);
     expect(

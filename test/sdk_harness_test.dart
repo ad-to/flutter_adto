@@ -25,6 +25,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 /// what the SDK sends, and what it must not send.
 class Harness {
   final requests = <http.Request>[];
+
+  /// [requests] as the SDK handed them to the client. [requests] fills a few
+  /// microtasks later, which matters to a test of what left before an answer.
+  final started = <http.BaseRequest>[];
   late Directory dir;
   String? initialLink;
 
@@ -35,6 +39,9 @@ class Harness {
 
   /// When set, getInitialLink answers only once this completes.
   Completer<void>? initialLinkHold;
+
+  /// The getInitialLink calls that are waiting for [initialLinkHold].
+  int initialLinkWaiting = 0;
 
   /// Whether the SDK listens to the link stream.
   bool get listeningToLinks => _linkSink != null;
@@ -51,6 +58,12 @@ class Harness {
 
   /// What the native getDeviceId answers (null: nothing).
   String? deviceId;
+
+  /// What the native getInstallReferrers answers (null: no reader), how
+  /// often it was asked, and when set, what the answer waits for.
+  Map<String, Object?>? installReferrers;
+  int installReferrerReads = 0;
+  Completer<void>? installReferrersHold;
 
   /// When set, getDeviceId answers only once this completes (a read that
   /// hangs).
@@ -113,6 +126,10 @@ class Harness {
           return launchedFromHistory ? {'fromHistory': true} : null;
         case 'getDeviceId':
           return deviceIdHold != null ? deviceIdHold!.future : deviceId;
+        case 'getInstallReferrers':
+          installReferrerReads++;
+          await installReferrersHold?.future;
+          return installReferrers;
         case 'pasteboardChangeCount':
           return pasteboardChangeCount;
         case 'pasteboardHasUrl':
@@ -131,7 +148,12 @@ class Harness {
       const MethodChannel('com.llfbandit.app_links/messages'),
       (call) async {
         if (call.method != 'getInitialLink') return null;
-        await initialLinkHold?.future;
+        final hold = initialLinkHold;
+        if (hold != null && !hold.isCompleted) {
+          initialLinkWaiting++;
+          await hold.future;
+          initialLinkWaiting--;
+        }
         return initialLink;
       },
     );
@@ -154,7 +176,7 @@ class Harness {
         File(
           'test/fixtures/wire/install-verdict-organic.json',
         ).readAsStringSync();
-    _client = MockClient((request) async {
+    final server = MockClient((request) async {
       requests.add(request);
       final answered = await answer?.call(request);
       if (answered != null) return answered;
@@ -179,6 +201,7 @@ class Harness {
       }
       return http.Response('{"ok":true}', 200, headers: json);
     });
+    _client = _RecordingClient(server, started);
     FlutterAdtoImpl.resetForTest(httpClient: _client);
     // The replaced SDK stops listening for links; let that finish before
     // the next one listens (app_links forgets a subscription made while
@@ -212,6 +235,7 @@ class Harness {
     // its cancel is under way).
     await pumpEventQueue();
     requests.clear();
+    started.clear();
   }
 
   Future<void> tearDown() async {
@@ -226,6 +250,15 @@ class Harness {
   /// Let fire-and-forget work (click logs, opens, pings) reach the client.
   Future<void> settle() =>
       Future<void>.delayed(const Duration(milliseconds: 300));
+
+  /// Wait for [done], at most 10 seconds: a slow machine can need longer
+  /// than any fixed pause. The test's own expectations say what went wrong.
+  Future<void> until(bool Function() done) async {
+    final waited = Stopwatch()..start();
+    while (!done() && waited.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
 
   /// Deliver [url] as the native paste control (UIPasteControl) does.
   Future<void> paste(String url) async {
@@ -243,6 +276,19 @@ class Harness {
 }
 
 const _identifiers = MethodChannel('adto_device_identifiers');
+
+class _RecordingClient extends http.BaseClient {
+  _RecordingClient(this._inner, this._started);
+
+  final http.Client _inner;
+  final List<http.BaseRequest> _started;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    _started.add(request);
+    return _inner.send(request);
+  }
+}
 
 const config = AdtoConfig(
   apiKey: 'adto_0123456789abcdef0123456789abcdef',
@@ -527,8 +573,13 @@ void main() {
     });
 
     test('replaying a parked report does not route its link again', () async {
-      await SdkStateStore().setEnabled(false);
-      await start();
+      h.initialLink = launch;
+      await FlutterAdto().initialize(
+        const AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          enabled: false,
+        ),
+      );
       expect(h.paths, isEmpty);
       expect((await listen()).single.slug, 'spring');
       await FlutterAdto().setEnabled(true);
@@ -1163,18 +1214,165 @@ void main() {
     );
 
     test(
-      'a revoke keeps the held link report and held events for the next consent',
+      'denial clears pending and in-flight activity on disk and survives restart',
       () async {
-        h.initialLink = 'https://demo.adto.app/spring';
-        await FlutterAdto().initialize(waiting);
-        await FlutterAdto().trackEvent('before_revoke');
-        await FlutterAdto().setEnabled(false);
+        final sdk = FlutterAdto();
+        await sdk.initialize(waiting);
+        await sdk.identify(customerId: 'before');
+        await sdk.trackEvent('before_revoke');
+        final identifying = sdk.identify(customerId: 'in-flight');
+        final screen = sdk.trackScreenView('private');
+        await sdk.setEnabled(false);
+        await Future.wait([identifying, screen]);
+        await sdk.identify(customerId: 'denied', email: 'denied@example.org');
+        await sdk.trackConversion(revenue: 2);
+        await sdk.trackScreenView('denied');
+        await sdk.trackEvent('denied');
+        expect(EventQueueService().pendingCount, 0);
+        expect(
+          await File('${h.dir.path}/.adto_event_queue.jsonl').readAsString(),
+          isEmpty,
+        );
+        expect(SdkStateStore().customerId, isNull);
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        expect(await FlutterAdto().isEnabled(), isFalse);
+        await FlutterAdto().identify(customerId: 'still-denied');
+        await FlutterAdto().trackEvent('still-denied');
         await FlutterAdto().setEnabled(true);
         await h.settle();
-        expect(h.paths, contains('POST /api/v1/clicks'));
-        expect(h.paths, contains('POST /api/v1/events'));
+        expect(h.paths, isNot(contains('POST /api/v1/events')));
+        expect(SdkStateStore().customerId, isNull);
       },
     );
+
+    test(
+      'an upgrade clears the queue left by an older opted-out SDK',
+      () async {
+        await File('${h.dir.path}/.adto_sdk_state.json').writeAsString(
+          jsonEncode({
+            'enabled': false,
+            'customer_id': 'legacy',
+            'last_identify': 'old-key',
+          }),
+        );
+        await EventQueueService().enqueue({
+          'type': 'custom',
+          'event_name': 'legacy',
+        });
+        await h.relaunch();
+        await FlutterAdto().initialize(config);
+        await FlutterAdto().setEnabled(true);
+        await h.settle();
+        expect(h.paths, isNot(contains('POST /api/v1/events')));
+        expect(SdkStateStore().customerId, isNull);
+        expect(SdkStateStore().lastIdentify, isNull);
+      },
+    );
+
+    test(
+      'revocation forgets the customer, screen and open before fresh events',
+      () async {
+        h.initialLink = 'https://demo.adto.app/spring';
+        final sdk = FlutterAdto();
+        await sdk.initialize(config);
+        await sdk.identify(customerId: 'old');
+        await sdk.trackScreenView('old');
+        await sdk.setEnabled(false);
+        await sdk.trackScreenView('hidden');
+        await sdk.setEnabled(true);
+        await sdk.trackScreenView('new');
+        await sdk.flush();
+        final events = [
+          for (final r in h.requests.where(
+            (r) => r.url.path == '/api/v1/events',
+          ))
+            ...(jsonDecode(r.body)['events'] as List).cast<Map>(),
+        ];
+        expect(events.single['event_name'], 'new');
+        expect(events.single['customer_id'], isNull);
+        expect(events.single['metadata'], isNull);
+        expect(events.single['open_slug'], isNull);
+      },
+    );
+
+    test(
+      'a pending install read cannot send stale data after consent changes',
+      () async {
+        final started = Completer<void>();
+        final release = Completer<void>();
+        final init = FlutterAdto().initialize(
+          AdtoConfig(
+            apiKey: config.apiKey,
+            advertisingIdProvider: () async {
+              if (started.isCompleted) {
+                return const AdtoAdvertisingId(id: 'fresh');
+              }
+              started.complete();
+              await release.future;
+              return const AdtoAdvertisingId(id: 'old');
+            },
+          ),
+        );
+        await started.future;
+        await FlutterAdto().setEnabled(false);
+        await FlutterAdto().setEnabled(true);
+        release.complete();
+        await init;
+        final install = h.requests.singleWhere(
+          (r) => r.url.path == '/api/v1/app-installs',
+        );
+        expect(jsonDecode(install.body)['ad_id'], 'fresh');
+      },
+    );
+
+    test('opting out during install backoff cancels the next POST', () async {
+      final started = Completer<void>();
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/app-installs' || started.isCompleted) {
+          return null;
+        }
+        started.complete();
+        return http.Response('busy', 503, headers: {'retry-after': '1'});
+      };
+      final init = FlutterAdto().initialize(config);
+      await started.future;
+      await pumpEventQueue();
+      await FlutterAdto().setEnabled(false);
+      await init;
+      expect(
+        h.requests.where((r) => r.url.path == '/api/v1/app-installs'),
+        hasLength(1),
+      );
+    });
+
+    test('denial during replay cannot restore a parked report', () async {
+      h.initialLink = 'https://go.acme.app/spring';
+      await FlutterAdto().initialize(
+        AdtoConfig(
+          apiKey: config.apiKey,
+          enabled: false,
+          linkDomains: const ['go.acme.app'],
+        ),
+      );
+      final started = Completer<void>();
+      final release = Completer<void>();
+      h.answer = (r) async {
+        if (r.url.path != '/api/v1/sdk-config') return null;
+        if (!started.isCompleted) started.complete();
+        await release.future;
+        return http.Response('{"username":"acme"}', 200);
+      };
+      await FlutterAdto().setEnabled(true);
+      await started.future;
+      await FlutterAdto().setEnabled(false);
+      release.complete();
+      await h.settle();
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(h.paths, isNot(contains('POST /api/v1/clicks')));
+      expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
+    });
 
     test('the stored choice wins over the config on later launches', () async {
       await SdkStateStore().setEnabled(true);
@@ -1619,6 +1817,39 @@ void main() {
     );
   });
 
+  test('a batch taken as an opt-out begins is not sent after a yes given while '
+      'the install is under way', () async {
+    final install = Completer<void>();
+    h.answer = (request) async {
+      if (request.url.path == '/api/v1/app-installs') await install.future;
+      return null;
+    };
+    final init = FlutterAdto().initialize(config);
+    await h.settle();
+    await FlutterAdto().identify(customerId: 'old', email: 'old@example.com');
+    await FlutterAdto().trackEvent('before');
+    // Nothing is awaited: the no begins while the flush is under way.
+    final flush = FlutterAdto().flush();
+    final no = FlutterAdto().setEnabled(false);
+    final yes = FlutterAdto().setEnabled(true);
+    await Future.wait([no, yes]);
+    install.complete();
+    await h.settle();
+    await FlutterAdto().trackEvent('fresh');
+    await FlutterAdto().flush();
+    await h.settle();
+    await Future.wait([init, flush]);
+    expect(
+      [
+        for (final r in h.requests)
+          if (r.url.path == '/api/v1/events')
+            for (final e in (jsonDecode(r.body) as Map)['events'] as List)
+              ((e as Map)['event_name'] ?? e['type'], e['customer_id']),
+      ],
+      [('fresh', null)],
+    );
+  });
+
   test(
     'a batch waiting for the install is not sent once collection is turned off',
     () async {
@@ -1628,7 +1859,7 @@ void main() {
         return null;
       };
       final init = FlutterAdto().initialize(config);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await h.until(() => h.paths.contains('POST /api/v1/app-installs'));
       expect(h.paths, contains('POST /api/v1/app-installs'));
       await FlutterAdto().trackEvent('before_opt_out');
       final flushing = FlutterAdto().flush();
@@ -1677,6 +1908,7 @@ void main() {
       await FlutterAdto().setEnabled(false);
       await FlutterAdto().trackEvent('held');
       await FlutterAdto().setEnabled(true);
+      await FlutterAdto().trackEvent('fresh');
       install.complete();
       await init;
       await flushing;
@@ -1686,7 +1918,7 @@ void main() {
       );
       expect(
         (jsonDecode(batch.body)['events'] as List).map((e) => e['event_name']),
-        ['before', 'held'],
+        ['fresh'],
       );
     },
   );
@@ -2651,6 +2883,315 @@ void main() {
     );
   });
 
+  group("the store that installed the app has not answered", () {
+    const ad = 'utm_source=apps.facebook.com&utm_content=x';
+    const click = 'adto_click=samsung-click-1&adto_l=demo/welcome';
+    const play = {'status': 'ok', 'referrer': ad};
+    const samsungFailed = {'status': 'error', 'installer': true};
+    const samsungClick = {'status': 'ok', 'referrer': click, 'installer': true};
+
+    setUp(() {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
+      h.answer = (r) async {
+        if (!r.url.path.endsWith('/claim')) return null;
+        final sent = jsonDecode(r.body) as Map<String, dynamic>;
+        final verdict =
+            jsonDecode(
+                  File(
+                    'test/fixtures/wire/install-verdict-matched.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>;
+        final named = '${sent['install_referrer']}'.contains('adto_click');
+        return http.Response(
+          jsonEncode({...verdict, 'claim': named ? 'upgraded' : 'rejected'}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      };
+    });
+
+    List<Map<String, dynamic>> sent(bool Function(String path) at) => [
+      for (final r in h.requests)
+        if (at(r.url.path)) jsonDecode(r.body) as Map<String, dynamic>,
+    ];
+    List<Map<String, dynamic>> installs() =>
+        sent((p) => p == '/api/v1/app-installs');
+    List<Map<String, dynamic>> claims() => sent((p) => p.endsWith('/claim'));
+
+    Future<void> launch([AdtoConfig with_ = config]) async {
+      await FlutterAdto().initialize(with_);
+      await h.settle();
+    }
+
+    const playFailed = {'status': 'error'};
+
+    /// Relaunch [times] times and return every claim those launches sent.
+    /// Each launch gets the time to make its read, up to [reads] in all: it
+    /// is counted on disk first, and a slow disk outlasts the pause.
+    Future<List<Map<String, dynamic>>> claimsOver(
+      int times, {
+      int reads = 0,
+    }) async {
+      final all = <Map<String, dynamic>>[];
+      for (var i = 0; i < times; i++) {
+        final before = h.installReferrerReads;
+        await h.relaunch();
+        await launch();
+        if (h.installReferrerReads == before && before < reads) {
+          await h.until(() => h.installReferrerReads > before);
+          // The claim, if there is one, follows the read.
+          await h.settle();
+        }
+        all.addAll(claims());
+      }
+      return all;
+    }
+
+    test(
+      "the registration carries another store's referrer, and the installer's "
+      'click still upgrades it, once',
+      () async {
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        await launch();
+        expect(installs().single['install_referrer'], ad);
+        expect(installs().single['referrer_store'], 'google_play');
+        expect(installs().single['referrer_status'], 'error');
+
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
+
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        await h.relaunch();
+        await launch();
+        expect(claims().single['install_referrer'], click);
+        expect(claims().single['referrer_store'], 'samsung');
+        expect(claims().single['referrer_status'], 'ok');
+
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
+        expect(h.installReferrerReads, 3);
+      },
+    );
+
+    test('a store that never answers is read on five later launches', () async {
+      h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+      await launch();
+      expect(installs().single['install_referrer'], ad);
+      expect(await claimsOver(7, reads: 6), isEmpty);
+      expect(h.installReferrerReads, 6);
+    });
+
+    test(
+      'a referrer read after the registration left is sent, and the store is '
+      'still asked again',
+      () async {
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        h.installReferrersHold = Completer<void>();
+        await launch(
+          const AdtoConfig(
+            apiKey: 'adto_0123456789abcdef0123456789abcdef',
+            baseUrl: 'https://api.adto.app',
+            linkRootDomain: 'adto.app',
+            installReferrerTimeout: Duration(milliseconds: 1),
+          ),
+        );
+        await Future<void>.delayed(const Duration(seconds: 1));
+        expect(installs().single, isNot(contains('install_referrer')));
+
+        h.installReferrersHold!.complete();
+        h.installReferrersHold = null;
+        await h.settle();
+        expect(claims().single['install_referrer'], ad);
+        expect(claims().single['referrer_status'], 'error');
+
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        await h.relaunch();
+        await launch();
+        expect(claims().single['install_referrer'], click);
+      },
+    );
+
+    test('a referrer Play answers with only on later launches is claimed once, '
+        'while the store keeps failing', () async {
+      h.installReferrers = {
+        'google_play': playFailed,
+        'samsung': samsungFailed,
+      };
+      await launch();
+      expect(installs().single, isNot(contains('install_referrer')));
+
+      h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+      final late = await claimsOver(6, reads: 6);
+      expect(late.single['install_referrer'], ad);
+      expect(late.single['referrer_store'], 'google_play');
+      expect(late.single['referrer_status'], 'error');
+      expect(h.installReferrerReads, 6);
+    });
+
+    test(
+      "after a claim under the store's status, its click is still claimed",
+      () async {
+        h.installReferrers = {
+          'google_play': playFailed,
+          'samsung': samsungFailed,
+        };
+        await launch();
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        expect((await claimsOver(2)).single['install_referrer'], ad);
+
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        final upgrade = (await claimsOver(2)).single;
+        expect(upgrade['install_referrer'], click);
+        expect(upgrade['referrer_status'], 'ok');
+      },
+    );
+
+    test(
+      'a late claim that fails on the network is sent by the next launch, once',
+      () async {
+        final server = h.answer!;
+        var offline = true;
+        h.answer = (r) async {
+          if (offline && r.url.path.endsWith('/claim')) {
+            throw http.ClientException('offline', r.url);
+          }
+          return server(r);
+        };
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        h.installReferrersHold = Completer<void>();
+        await launch(
+          const AdtoConfig(
+            apiKey: 'adto_0123456789abcdef0123456789abcdef',
+            baseUrl: 'https://api.adto.app',
+            linkRootDomain: 'adto.app',
+            installReferrerTimeout: Duration(milliseconds: 1),
+          ),
+        );
+        await Future<void>.delayed(const Duration(seconds: 1));
+        h.installReferrersHold!.complete();
+        h.installReferrersHold = null;
+        await h.settle();
+        expect(claims().single['install_referrer'], ad);
+
+        offline = false;
+        expect((await claimsOver(3)).single['install_referrer'], ad);
+      },
+    );
+
+    test(
+      'a referrer on a registration the server replayed is claimed once: the '
+      'server kept the first try, which may have had none',
+      () async {
+        final server = h.answer!;
+        h.answer = (r) async {
+          if (r.url.path != '/api/v1/app-installs') return server(r);
+          final verdict =
+              jsonDecode(
+                    File(
+                      'test/fixtures/wire/install-verdict-organic.json',
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({...verdict, 'replayed': true}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        };
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        await launch();
+        expect(installs().single['install_referrer'], ad);
+        expect((await claimsOver(3)).single['install_referrer'], ad);
+      },
+    );
+
+    /// Launch with the referrer read still under way, say no, then let the
+    /// stores answer.
+    Future<void> optOutBeforeTheStoresAnswer(
+      Map<String, Object?> stores,
+    ) async {
+      h.installReferrers = stores;
+      h.installReferrersHold = Completer<void>();
+      await launch(
+        const AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          installReferrerTimeout: Duration(milliseconds: 1),
+        ),
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+      await FlutterAdto().setEnabled(false);
+      h.installReferrersHold!.complete();
+      h.installReferrersHold = null;
+      await h.settle();
+    }
+
+    for (final (answer, stores) in [
+      ('a final answer', {'google_play': play}),
+      (
+        'an answer that is not final',
+        {'google_play': play, 'samsung': samsungFailed},
+      ),
+    ]) {
+      for (final later in [false, true]) {
+        test(
+          '$answer that arrives after a no on ${later ? 'a later' : 'the first'} '
+          'launch is not sent, and is claimed once after a yes',
+          () async {
+            if (later) {
+              h.installReferrers = {'google_play': playFailed};
+              await launch();
+              await h.relaunch();
+            }
+            await optOutBeforeTheStoresAnswer(stores);
+            expect(
+              installs().map((body) => body['install_referrer']),
+              later ? isEmpty : [null],
+            );
+            expect(claims(), isEmpty);
+            await FlutterAdto().setEnabled(true);
+            await h.settle();
+            expect(claims(), isEmpty);
+
+            final after = await claimsOver(3);
+            expect(after.single['install_referrer'], ad);
+          },
+        );
+      }
+    }
+
+    test(
+      'a sentinel written without referrer_sent counts as nothing sent',
+      () async {
+        File('${h.dir.path}/${InstallStateStore.fileName}').writeAsStringSync(
+          jsonEncode({
+            'v': 2,
+            'status': 'tracked',
+            'install_attempt_id': '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
+            'install_id': 'ins_1',
+            'attempt': 1,
+            'created_at': DateTime.now().toIso8601String(),
+            'referrer_claimed': false,
+            'referrer_status': 'error',
+            'referrer_launches': 1,
+            'asa_claimed': false,
+            'plugin_version': packageVersion,
+          }),
+        );
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        await launch();
+        expect(installs(), isEmpty);
+        expect(claims().single['install_referrer'], ad);
+        expect(await claimsOver(2), isEmpty);
+      },
+    );
+  });
+
   group('a request without a connection', () {
     test(
       'getAttributionData fails with a network error whose text leaves out the request URL and the device id in it',
@@ -2868,6 +3409,35 @@ void main() {
       );
     });
 
+    for (final code in [503, 401]) {
+      test(
+        'an install refused with $code cannot retry after opt-out',
+        () async {
+          final started = Completer<void>();
+          final release = Completer<void>();
+          h.answer = (r) async {
+            if (r.url.path != '/api/v1/app-installs' || started.isCompleted) {
+              return null;
+            }
+            started.complete();
+            await release.future;
+            return code == 503
+                ? http.Response('busy', 503, headers: {'retry-after': '0'})
+                : refused('stale_timestamp');
+          };
+          final init = FlutterAdto().initialize(config);
+          await started.future;
+          await FlutterAdto().setEnabled(false);
+          release.complete();
+          await init;
+          expect(
+            h.requests.where((r) => r.url.path == '/api/v1/app-installs'),
+            hasLength(1),
+          );
+        },
+      );
+    }
+
     test(
       'a link open refused for the clock is not sent again once collection is off',
       () async {
@@ -2889,6 +3459,38 @@ void main() {
           h.requests.where((r) => r.url.path == '/api/v1/app-opens'),
           hasLength(1),
         );
+      },
+    );
+
+    test(
+      'resolving a link, which is unsigned, is not sent again for the clock',
+      () async {
+        final refusal = Completer<void>();
+        final turnedOff = Completer<void>();
+        h.answer = (r) async {
+          if (!r.url.path.startsWith('/api/v1/resolve/')) return null;
+          if (!refusal.isCompleted) refusal.complete();
+          await turnedOff.future;
+          return refused('stale_timestamp');
+        };
+        Iterable<http.Request> resolves() =>
+            h.requests.where((r) => r.url.path.startsWith('/api/v1/resolve/'));
+        h.initialLink = 'https://demo.adto.app/spring';
+        final init = FlutterAdto().initialize(config);
+        await refusal.future;
+        await FlutterAdto().setEnabled(false);
+        turnedOff.complete();
+        await init;
+        await h.settle();
+        expect(resolves(), hasLength(1));
+
+        // The app's own call, too: the server signs nothing to refuse here.
+        h.requests.clear();
+        await expectLater(
+          FlutterAdto().resolveLink('demo', 'summer'),
+          throwsA(isA<AdtoError>()),
+        );
+        expect(resolves(), hasLength(1));
       },
     );
 

@@ -128,14 +128,6 @@ class EventQueueService {
   /// Number of events currently queued (visible for tests/diagnostics).
   int get pendingCount => _queue.length;
 
-  /// Whether an event matching [test] is waiting in the queue.
-  bool hasQueued(bool Function(Map<String, Object?> event) test) =>
-      _queue.any(test);
-
-  /// The latest event of [type] waiting in the queue, or null.
-  Map<String, Object?>? lastQueued(String type) =>
-      _queue.where((e) => e['type'] == type).lastOrNull;
-
   /// Events discarded (oversized or evicted under the size cap).
   @visibleForTesting
   int get droppedCount => _droppedEvents;
@@ -161,8 +153,16 @@ class EventQueueService {
     _queue.clear();
     // What an earlier launch left is discarded unread.
     _loading = Future.value();
-    _file ??= File('${(await SdkStorage().directory()).path}/$_queueFileName');
-    await _persist();
+    try {
+      _file ??= File(
+        '${(await SdkStorage().directory()).path}/$_queueFileName',
+      );
+    } catch (_) {
+      // Without a file nothing was deleted, and later events need one.
+      _loading = null;
+      rethrow;
+    }
+    await _persist(clearing: true);
   }
 
   /// Load persisted events once per process. Concurrent callers share one
@@ -193,7 +193,10 @@ class EventQueueService {
   /// Queue one event. Oversized events, and events that are not JSON, are
   /// dropped (counted) and never throw to or block the caller. Triggers a
   /// flush once the threshold is reached.
-  Future<void> enqueue(Map<String, Object?> input) async {
+  Future<void> enqueue(
+    Map<String, Object?> input, {
+    bool deduplicateIdentify = false,
+  }) async {
     final event = {
       ...input,
       'client_event_id': input['client_event_id'] ?? uuidV4(),
@@ -212,6 +215,21 @@ class EventQueueService {
     final epoch = _epoch;
     await _ensureFile();
     if (epoch != _epoch) return;
+    // Pending consent has no durable identify fingerprint. Compare with
+    // the latest queued identity after loading, in the same turn as append.
+    if (deduplicateIdentify) {
+      final last =
+          _queue.reversed.where((e) => e['type'] == 'identify').firstOrNull;
+      if (last != null &&
+          last['customer_id'] == event['customer_id'] &&
+          last['name'] == event['name'] &&
+          last['email'] == event['email'] &&
+          last['phone'] == event['phone'] &&
+          last['gender'] == event['gender'] &&
+          last['sign_in_method'] == event['sign_in_method']) {
+        return;
+      }
+    }
     _queue.add(event);
     while (_queue.length > _maxQueueSize) {
       _queue.removeAt(0); // oldest events go first under pressure
@@ -291,12 +309,14 @@ class EventQueueService {
   /// previous queue whole instead of a truncated file. Writes run one at
   /// a time and each writes the queue as it is when it runs, so the last
   /// one leaves the latest queue.
-  Future<void> _persist() {
+  Future<void> _persist({bool clearing = false}) {
     final file = _file;
     if (file == null) return Future.value();
     final write = _writes.then((_) => _write(file));
-    _writes = write;
-    return write;
+    // Regular delivery is best-effort. Consent cleanup must report errors
+    // to its caller without preventing the next write from running.
+    _writes = write.catchError((Object _) {});
+    return clearing ? write : _writes;
   }
 
   Future<void> _write(File file) async {
@@ -317,10 +337,10 @@ class EventQueueService {
       out = null;
       await temp.rename(file.path);
     } catch (_) {
-      // Persistence is best-effort; the in-memory queue still flushes.
       try {
         await out?.close();
       } catch (_) {}
+      rethrow;
     }
   }
 }

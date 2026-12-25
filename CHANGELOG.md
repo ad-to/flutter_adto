@@ -5,6 +5,52 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] - 2026-12-25
+
+### Changed
+
+- **`setEnabled(false)` now deletes what was waiting instead of holding it.** This reverses
+  1.5.0. Queued events and held link reports are deleted, the customer, last link open and
+  previous screen are forgotten, and tracking and `identify` are ignored until you enable
+  collection again; call `identify` again then. What 1.5.0 or 1.5.1 held under a saved no is
+  deleted at the first start after the upgrade. With `enabled: false` and no choice yet,
+  activity still waits for the first choice: if you call `setEnabled(false)` at start to mean
+  "not asked yet", use `enabled: false` instead.
+- **`setEnabled` can throw an `AdtoError` of type `configuration`** when it can't save a no or
+  clear the queue, so handle the error, also where you don't `await` it. Collection stays off
+  in this process; call it again. A choice that was never
+  saved ends with the process, and the next launch can send the events queued earlier. Under a
+  saved no, `initialize` also throws if it can't clear them.
+- **A saved choice that can't be read turns collection off** (a file error, or a storage folder
+  the SDK can't find; on Android no other folder stands in for `noBackupFilesDir`).
+  `initialize` does not throw, a warning is printed, `isEnabled()` returns `false`, and nothing
+  saved is sent, changed or deleted. The SDK reads again when the app returns to the
+  foreground, unless `setEnabled` was called, and at the next start. A `logout` is applied once
+  the choice can be read, and a link opened meanwhile is never reported.
+- A damaged state file keeps the choice it still names. One that names none keeps collection
+  off until a `setEnabled` call succeeds, so pass your consent manager's answer to it at every
+  start. An app without a consent manager calls `setEnabled(true)` when `isEnabled()` is false
+  and nobody opted out. Over an unreadable choice, `setEnabled(true)` first deletes the events
+  stored earlier.
+
+### Fixed
+
+- **A store referrer that answered after `setEnabled(false)` was still sent.** Install retries
+  and clock corrections stop after an opt-out too.
+- While waiting for consent, `identify` for A, then B, then A again (without a sign-in method)
+  left B as the customer, and the same `identify` repeated after a restart was queued twice.
+- In-app and platform links reach `onLinkClick` in the order they arrived, also when the first
+  takes longer to resolve.
+- **Android: the Samsung and Xiaomi store referrers can now be read**, in apps that add the
+  store's library. The SDK asked for class names Samsung's library does not have, and release
+  builds removed the classes of both libraries. The plugin now ships the keep rules; apps
+  change nothing. A Galaxy Store that refuses the read does not crash the app, and a slow one
+  does not hold the main thread.
+- **Android: a referrer that names an AdTo click now wins** over one that does not. Before, the
+  later install time alone decided.
+- **Android: a store that was slow on the first launch is asked again.** When the store that
+  installed the app has not answered, later launches read again, at most five times.
+
 ## [1.5.1] - 2026-12-24
 
 ### Added

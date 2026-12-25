@@ -1,14 +1,9 @@
-// Review of ad-to/flutter_adto#40 (fix/review-dec15, f6fd2e6).
-//
-// Each test here is a finding: it fails on the PR head and describes the
-// behaviour the docs (lib/flutter_adto.dart setEnabled / identify, README
-// "Ask for consent first") promise. Run:
-//   flutter test test/review_pr40_test.dart
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_adto/flutter_adto.dart';
+import 'package:flutter_adto/src/services/event_queue_service.dart';
 import 'package:flutter_adto/src/services/sdk_state_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -40,14 +35,6 @@ void main() {
   });
   tearDown(() => h.tearDown());
 
-  // Finding 1 (low-medium): lib/src/adto_impl.dart identify(), the
-  // `identifyKey: _sdkState.enabled ? identifyKey : null` argument.
-  //
-  // Events queued while collection is off are now held and sent on consent,
-  // so the identify event IS sent; not recording lastIdentify means every
-  // repeat identify while off queues another identify event. The public doc
-  // promises "A repeat call with the same customerId ... is skipped, so
-  // calling this on every launch is safe".
   test('a repeat identify while collection is off is skipped, '
       'not queued once per call', () async {
     await FlutterAdto().initialize(_waiting);
@@ -61,11 +48,6 @@ void main() {
     expect(identifies, hasLength(1));
   });
 
-  // Finding 2 (low): lib/src/adto_impl.dart handleUrl() adds the click to
-  // _linkClickController itself and skips the _linkDelivery chain that
-  // _deliverLink uses "so a slow launch link cannot route the app back
-  // after a later tap". An in-app tap emitted ahead of an earlier, slower
-  // stream link does exactly that to an app routing on onLinkClick.
   test(
     'handleUrl emits after an earlier stream link still resolving',
     () async {
@@ -91,38 +73,216 @@ void main() {
     },
   );
 
-  // Finding 3 (low, a doc/behaviour question): lib/src/adto_impl.dart
-  // setEnabled(false) bumps _consentGeneration and clears _parkedLinks even
-  // when collection is already off. Parked links only exist while off, so
-  // the clear only ever fires in this redundant case: a link the person
-  // tapped before they answered is dropped by a no-op setEnabled(false)
-  // (an app writing setEnabled(switchValue) on a consent screen does this),
-  // although setEnabled's doc says enabling again "reports the held links".
-  // The PR's own test 'a revoke drops the held link report' encodes the
-  // opposite for the same sequence (never enabled, false, true).
-  test('setEnabled(false) while already off keeps the held link '
-      'for the next consent', () async {
+  test(
+    'pending identify uses the latest identity, including after a switch back',
+    () async {
+      await FlutterAdto().initialize(_waiting);
+      for (final id in ['A', 'B', 'A', 'A']) {
+        await FlutterAdto().identify(customerId: id);
+      }
+      await FlutterAdto().trackEvent('cart');
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(_sentEvents(h).map((e) => e['customer_id']), ['A', 'B', 'A', 'A']);
+    },
+  );
+
+  test('pending identify checks the saved queue on restart', () async {
+    await FlutterAdto().initialize(_waiting);
+    await FlutterAdto().identify(customerId: 'A');
+    await h.relaunch();
+    await FlutterAdto().initialize(_waiting);
+    await FlutterAdto().identify(customerId: 'A');
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), hasLength(1));
+  });
+
+  test('a pending identify that changes only the gender is kept, '
+      'including a change back', () async {
+    await FlutterAdto().initialize(_waiting);
+    for (final gender in [
+      AdtoGender.female,
+      AdtoGender.male,
+      AdtoGender.female,
+      AdtoGender.female,
+      null,
+      null,
+    ]) {
+      await FlutterAdto().identify(customerId: 'A', gender: gender);
+    }
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm', 'f', null]);
+  });
+
+  test('a pending identify that changes the sign-in method or the gender is '
+      'kept, including a change back', () async {
+    await FlutterAdto().initialize(_waiting);
+    for (final (method, gender) in [
+      (AdtoSignInMethod.google, AdtoGender.female),
+      (AdtoSignInMethod.google, AdtoGender.female),
+      (AdtoSignInMethod.google, AdtoGender.male),
+      (AdtoSignInMethod.apple, AdtoGender.male),
+      (AdtoSignInMethod.google, AdtoGender.male),
+      (AdtoSignInMethod.unknown, AdtoGender.male),
+      (AdtoSignInMethod.unknown, AdtoGender.male),
+    ]) {
+      await FlutterAdto().identify(
+        customerId: 'A',
+        gender: gender,
+        signInMethod: method,
+      );
+    }
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h).map((e) => (e['sign_in_method'], e['gender'])), [
+      ('google', 'f'),
+      ('google', 'm'),
+      ('apple', 'm'),
+      ('google', 'm'),
+      (null, 'm'),
+    ]);
+  });
+
+  test(
+    'switching customers and back while pending keeps each gender',
+    () async {
+      await FlutterAdto().initialize(_waiting);
+      for (final (id, gender) in [
+        ('A', AdtoGender.female),
+        ('B', AdtoGender.male),
+        ('A', AdtoGender.female),
+        ('A', AdtoGender.female),
+      ]) {
+        await FlutterAdto().identify(customerId: id, gender: gender);
+      }
+      await FlutterAdto().trackEvent('cart');
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(_sentEvents(h).map((e) => (e['customer_id'], e['gender'])), [
+        ('A', 'f'),
+        ('B', 'm'),
+        ('A', 'f'),
+        ('A', null), // the cart event: a gender goes on identify only
+      ]);
+    },
+  );
+
+  test(
+    'a pending gender is compared with the saved queue on restart',
+    () async {
+      await FlutterAdto().initialize(_waiting);
+      await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+      await h.relaunch();
+      await FlutterAdto().initialize(_waiting);
+      await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+      await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.male);
+      await FlutterAdto().setEnabled(true);
+      await h.settle();
+      expect(_sentEvents(h).map((e) => e['gender']), ['f', 'm']);
+    },
+  );
+
+  test('a no discards a pending identify with its gender', () async {
+    await FlutterAdto().initialize(_waiting);
+    await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+    final queue = File('${h.dir.path}/.adto_event_queue.jsonl');
+    expect(await queue.readAsString(), contains('"gender":"f"'));
+    await FlutterAdto().setEnabled(false);
+    await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.male);
+    expect(await queue.readAsString(), isEmpty);
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), isEmpty);
+  });
+
+  test('opt-out forgets the gender, so the same identify is sent again '
+      'after a new yes', () async {
+    final state = File('${h.dir.path}/.adto_sdk_state.json');
+    Future<Map> saved() async => jsonDecode(await state.readAsString()) as Map;
+    Future<void> identify() =>
+        FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+
+    await FlutterAdto().initialize(_config);
+    await identify();
+    await FlutterAdto().flush();
+    await h.settle();
+    expect(_sentEvents(h).single['gender'], 'f');
+    expect(jsonDecode((await saved())['last_identify'] as String).last, 'f');
+
+    // One more identify is still being saved as the opt-out arrives.
+    final inFlight = FlutterAdto().identify(
+      customerId: 'A',
+      gender: AdtoGender.male,
+    );
+    await FlutterAdto().setEnabled(false);
+    await inFlight;
+    await identify();
+    expect(SdkStateStore().lastIdentify, isNull);
+    expect((await saved()).keys, isNot(contains('last_identify')));
+    expect((await saved()).keys, isNot(contains('customer_id')));
+
+    await h.relaunch();
+    await FlutterAdto().initialize(_config);
+    await identify();
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), isEmpty);
+    await identify();
+    await FlutterAdto().flush();
+    await h.settle();
+    expect(_sentEvents(h).single['gender'], 'f');
+  });
+
+  test('an identify with a gender is ignored while the saved choice '
+      'cannot be read', () async {
+    final state = File('${h.dir.path}/.adto_sdk_state.json');
+    await state.writeAsString('');
+    await h.relaunch();
+    await FlutterAdto().initialize(_config);
+    await FlutterAdto().identify(customerId: 'A', gender: AdtoGender.female);
+    expect(EventQueueService().pendingCount, 0);
+    expect(await state.readAsString(), isEmpty);
+    await FlutterAdto().setEnabled(true);
+    await h.settle();
+    expect(_sentEvents(h), isEmpty);
+  });
+
+  test('a slow handleUrl emits before a later platform link', () async {
+    await FlutterAdto().initialize(_config);
+    final slow = Completer<void>();
+    final fast = Completer<void>();
+    h.answer = (request) async {
+      if (request.url.path.endsWith('/resolve/demo/slow')) await slow.future;
+      if (request.url.path.endsWith('/resolve/demo/fast')) fast.complete();
+      return null;
+    };
+    final emitted = <String>[];
+    final sub = FlutterAdto().onLinkClick.listen((c) => emitted.add(c.slug));
+    final inApp = FlutterAdto().handleUrl('https://demo.adto.app/slow');
+    h.emitLink('https://demo.adto.app/fast');
+    await fast.future;
+    await pumpEventQueue();
+    slow.complete();
+    await inApp;
+    await pumpEventQueue();
+    await sub.cancel();
+    expect(emitted, ['slow', 'fast']);
+  });
+
+  test('denial drops pending link reports and ignores later ones', () async {
     h.initialLink = 'https://demo.adto.app/spring';
     await FlutterAdto().initialize(_waiting);
     await h.settle();
-    await FlutterAdto().setEnabled(false); // no change: already off
+    await FlutterAdto().setEnabled(false);
+    await FlutterAdto().handleUrl('https://demo.adto.app/summer');
     await FlutterAdto().setEnabled(true);
     await h.settle();
-    expect(h.paths, contains('POST /api/v1/clicks'));
-    expect(h.paths, contains('POST /api/v1/app-opens'));
+    expect(h.paths, isNot(contains('POST /api/v1/clicks')));
+    expect(h.paths, isNot(contains('POST /api/v1/app-opens')));
   });
 
-  // Finding 4 (medium, pre-existing on main but in the consent path this PR
-  // hardens): lib/src/services/sdk_state_store.dart _persist() writes the
-  // whole state with File.writeAsString (open-truncate, write, close) and
-  // nothing serialises concurrent writers. setEnabled(true) alone starts
-  // two within a few ms (enabled, then install_id after the install POST),
-  // a link open adds last_open. Two handles truncate; the shorter write
-  // landing last leaves the longer one's tail: the file is no longer JSON,
-  // _read() swallows it, and the next launch loses `enabled` (so
-  // config.enabled, true by default, applies), the customer id and the
-  // install id. The event queue file got an atomic, serialised writer in
-  // this PR; the state file that carries the consent choice did not.
   test('overlapping state writes cannot lose the consent choice', () async {
     final statePath = '${h.dir.path}/.adto_sdk_state.json';
     // Writer 0 is the `enabled` write, which setEnabled awaits alone.
