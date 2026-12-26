@@ -12,7 +12,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **A tap could go unclaimed when the answer to the first registration was lost.** The server
   answers a later try with its first verdict and does not read what came with that try. A store
   referrer, copied link or Meta referrer that only the later try had is now claimed after it, in
-  the order a registration tries them.
+  one claim that the server reads as it reads a registration.
+- **A link pasted with `AdtoPasteButton` was never claimed** when `setEnabled(false)` and then
+  `setEnabled(true)` came while the first registration was on its way, and the paste after them.
+  It is now claimed when that registration is answered.
 - **On an account with several apps, `createLink` and `createReferralLink` made the link for the
   oldest one.** Both now send `package_name` and `platform`. When the dashboard has that package
   name or bundle ID, a new link belongs to the app that made it; otherwise it still goes to the

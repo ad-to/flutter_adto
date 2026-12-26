@@ -2745,7 +2745,11 @@ void main() {
           return http.Response(
             jsonEncode({
               ...verdict,
-              if (claim) 'claim': 'upgraded' else 'replayed': replayed,
+              if (claim) ...{
+                'claim': 'upgraded',
+                'match_source': 'clipboard',
+              } else
+                'replayed': replayed,
             }),
             200,
             headers: {'content-type': 'application/json'},
@@ -3537,6 +3541,12 @@ void main() {
     const click = 'adto_click=referrer-click-1&adto_l=demo/welcome';
     const copied = 'https://demo.adto.app/spring?adto_click=abcdefgh1234';
     const facebook = 'utm_source=apps.facebook.com&utm_content=x';
+    const play = {'status': 'ok', 'referrer': click};
+    const byMeta = {
+      'meta_referrer': facebook,
+      'meta_referrer_ts': 1700000000000,
+      'meta_referrer_is_ct': true,
+    };
     const all = AdtoConfig(
       apiKey: 'adto_0123456789abcdef0123456789abcdef',
       baseUrl: 'https://api.adto.app',
@@ -3545,17 +3555,11 @@ void main() {
       collect: {AdtoCollection.pasteboard},
     );
 
-    /// What the claims in flight wait for, one each.
-    late List<Completer<void>> holds;
-
     setUp(() {
       FlutterAdtoImpl.debugIsAndroid = true;
       addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
       addTearDown(() => FlutterAdto().dispose());
-      holds = [];
-      h.installReferrers = {
-        'google_play': {'status': 'ok', 'referrer': click},
-      };
+      h.installReferrers = {'google_play': play};
       h.pasteboardUrl = copied;
       h.pasteboardChangeCount = 7;
       h.metaReferrer = {
@@ -3565,19 +3569,18 @@ void main() {
       };
     });
 
-    /// Answer the registration with [verdict] over the organic one, and each
-    /// claim with "rejected" once [claim] has run.
+    Map<String, Object?> wire(String name) =>
+        jsonDecode(File('test/fixtures/wire/$name.json').readAsStringSync())
+            as Map<String, dynamic>;
+
+    /// Answer the registration with [verdict] over the organic one, once
+    /// [held] completes, and each claim as upgraded by [by] after [claim].
     void serve(
       Map<String, Object?> verdict, {
-      Future<void> Function(Map<String, dynamic> body)? claim,
+      Completer<void>? held,
+      String by = 'referrer',
+      Future<void> Function()? claim,
     }) {
-      final organic =
-          jsonDecode(
-                File(
-                  'test/fixtures/wire/install-verdict-organic.json',
-                ).readAsStringSync(),
-              )
-              as Map<String, dynamic>;
       http.Response ok(Map<String, Object?> body) => http.Response(
         jsonEncode(body),
         200,
@@ -3585,11 +3588,16 @@ void main() {
       );
       h.answer = (r) async {
         if (r.url.path == '/api/v1/app-installs') {
-          return ok({...organic, ...verdict});
+          await held?.future;
+          return ok({...wire('install-verdict-organic'), ...verdict});
         }
         if (!r.url.path.endsWith('/claim')) return null;
-        await claim?.call(jsonDecode(r.body) as Map<String, dynamic>);
-        return ok({...organic, 'claim': 'rejected'});
+        await claim?.call();
+        return ok({
+          ...wire('install-verdict-matched'),
+          'claim': 'upgraded',
+          'match_source': by,
+        });
       };
     }
 
@@ -3599,84 +3607,134 @@ void main() {
           jsonDecode(r.body) as Map<String, dynamic>,
     ];
 
-    /// The signal each claim so far carried.
-    List<String> claimed() => [
-      for (final body in claims())
-        [
-          'install_referrer',
-          'clipboard_url',
-          'meta_referrer',
-        ].where(body.containsKey).join('+'),
-    ];
-
-    Future<void> held(Map<String, dynamic> _) {
-      holds.add(Completer<void>());
-      return holds.last.future;
-    }
-
     Future<void> launch() async {
       await FlutterAdto().initialize(all);
       await h.settle();
     }
 
     test(
-      'they are claimed one after another, in the order a registration tries '
-      'them',
+      'goes in one claim, so the server picks as it does for a registration',
       () async {
-        serve({'replayed': true}, claim: held);
+        serve({'replayed': true});
         await launch();
-        expect(claimed(), ['install_referrer']);
-
-        holds[0].complete();
-        await h.settle();
-        expect(claimed(), ['install_referrer', 'clipboard_url']);
-
-        holds[1].complete();
-        await h.settle();
-        expect(claimed(), [
-          'install_referrer',
-          'clipboard_url',
-          'meta_referrer',
-        ]);
-        expect(claims().last, {
+        expect(claims().single, {
           'claim_source': 'late_referrer',
-          'meta_referrer': facebook,
-          'meta_referrer_ts': 1700000000000,
-          'meta_referrer_is_ct': true,
+          'install_referrer': click,
+          'referrer_store': 'google_play',
+          'referrer_status': 'ok',
+          'referrer_attempts': anything,
+          'referrer_wait_ms': anything,
+          'attempt': 1,
+          'clipboard_url': copied,
+          ...byMeta,
         });
-        holds[2].complete();
       },
     );
 
-    test('a claim that fails does not stop the ones after it', () async {
-      serve(
-        {'replayed': true},
-        claim: (body) async {
-          if (!body.containsKey('meta_referrer')) {
-            throw http.ClientException('offline');
-          }
-        },
-      );
-      await launch();
-      expect(claimed(), ['install_referrer', 'clipboard_url', 'meta_referrer']);
-    });
+    for (final (by, clears) in [('clipboard', 1), ('referrer', 0)]) {
+      test('the pasteboard is cleared $clears times when the $by upgrades the '
+          'install', () async {
+        serve({'replayed': true}, by: by);
+        await launch();
+        expect(h.pasteboardClears, clears);
+      });
+    }
 
     test(
-      'a no during an earlier claim sends nothing more, even once collection '
-      'is on again',
+      'a claim that fails leaves the install to the referrer the next launch '
+      'reads',
       () async {
-        serve({'replayed': true}, claim: held);
+        var offline = true;
+        serve(
+          {'replayed': true},
+          claim: () async {
+            if (offline) throw http.ClientException('offline');
+          },
+        );
         await launch();
-        await FlutterAdto().setEnabled(false);
-        await FlutterAdto().setEnabled(true);
-        holds.first.complete();
-        await h.settle();
-        expect(claimed(), ['install_referrer']);
+        expect(claims().single['install_referrer'], click);
+
+        offline = false;
+        await h.relaunch();
+        await launch();
+        final next = claims().single;
+        expect(next['install_referrer'], click);
+        expect(next, isNot(contains('clipboard_url')));
+        expect(next, isNot(contains('meta_referrer')));
+
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
       },
     );
 
-    test("Meta's referrer is not claimed for an install it is credited "
-        'with', () async {
+    test('a referrer that is not final goes beside the other signals, and the '
+        'stores are asked again', () async {
+      const ad = {'status': 'ok', 'referrer': facebook};
+      h.installReferrers = {
+        'google_play': ad,
+        'samsung': {'status': 'error', 'installer': true},
+      };
+      serve({'replayed': true});
+      await launch();
+      expect(claims().single['install_referrer'], facebook);
+      expect(claims().single['referrer_status'], 'error');
+      expect(claims().single['clipboard_url'], copied);
+
+      h.installReferrers = {
+        'google_play': ad,
+        'samsung': {'status': 'ok', 'referrer': click, 'installer': true},
+      };
+      await h.relaunch();
+      await launch();
+      expect(claims().single['install_referrer'], click);
+      expect(claims().single['referrer_status'], 'ok');
+    });
+
+    /// A launch whose registration is not answered until the returned call.
+    Future<Future<void> Function()> launchUnanswered(
+      Map<String, Object?> verdict,
+    ) async {
+      final held = Completer<void>();
+      serve(verdict, held: held);
+      final initialized = FlutterAdto().initialize(all);
+      await h.settle();
+      expect(h.paths, contains('POST /api/v1/app-installs'));
+      return () async {
+        held.complete();
+        await initialized;
+        await h.settle();
+      };
+    }
+
+    test(
+      'nothing is claimed for a consent withdrawn while the registration was '
+      'out, even once given again',
+      () async {
+        final answer = await launchUnanswered({'replayed': true});
+        await FlutterAdto().setEnabled(false);
+        await FlutterAdto().setEnabled(true);
+        await answer();
+        expect(claims(), isEmpty);
+      },
+    );
+
+    test('a link pasted after consent was given again is claimed, though the '
+        'registration was sent before', () async {
+      h.pasteboardUrl = null;
+      final answer = await launchUnanswered({});
+      await FlutterAdto().setEnabled(false);
+      await FlutterAdto().setEnabled(true);
+      await h.paste(copied);
+      await h.settle();
+      await answer();
+      expect(claims(), [
+        {'claim_source': 'paste_control', 'clipboard_url': copied},
+      ]);
+    });
+
+    test("Meta's referrer is left out once the install is credited with "
+        'it', () async {
       h.installReferrers = {
         'google_play': {'status': 'ok'},
       };
@@ -3688,13 +3746,13 @@ void main() {
         'referrer_source': 'meta',
       });
       await launch();
-      expect(claimed(), isEmpty);
+      expect(claims(), isEmpty);
     });
 
     test('nothing is claimed when the server read the registration', () async {
       serve({'replayed': false});
       await launch();
-      expect(claimed(), isEmpty);
+      expect(claims(), isEmpty);
     });
   });
 
