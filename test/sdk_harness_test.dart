@@ -83,8 +83,7 @@ class Harness {
   /// Canned answers by path, ahead of the defaults.
   final responses = <String, String>{};
 
-  /// The server's clock: when set, every answer carries its Date header and
-  /// an x-request-id, as the API's own answers do.
+  /// The server's clock: when set, every answer carries its Date header.
   DateTime Function()? serverClock;
 
   /// Answers ahead of [responses], for a reply that waits or depends on the
@@ -197,12 +196,11 @@ class Harness {
       requests.add(request);
       final answered = await answer?.call(request);
       if (answered != null) return answered;
+      // Every answer of AdTo's names its request.
       final json = {
         'content-type': 'application/json',
-        if (serverClock != null) ...{
-          'date': HttpDate.format(serverClock!()),
-          'x-request-id': 'r-${requests.length}',
-        },
+        'x-request-id': 'r-${requests.length}',
+        if (serverClock != null) 'date': HttpDate.format(serverClock!()),
       };
       final canned = responses[request.url.path];
       if (canned != null) return http.Response(canned, 200, headers: json);
@@ -3791,6 +3789,53 @@ void main() {
       await launch();
       expect(claims(), isEmpty);
     });
+  });
+
+  for (final status in [200, 403, 422]) {
+    test("an answer $status that is not AdTo's, such as a sign-in page, takes "
+        'no event and drops none', () async {
+      var signIn = true;
+      h.answer =
+          (r) async =>
+              signIn && r.url.path == '/api/v1/events'
+                  ? http.Response('<html>Sign in</html>', status)
+                  : null;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      List<Object?> sent() => [
+        for (final r in h.requests)
+          if (r.url.path == '/api/v1/events')
+            for (final e in (jsonDecode(r.body) as Map)['events'] as List)
+              (e as Map)['event_name'],
+      ];
+      await FlutterAdto().trackEvent('opened_cart');
+      await FlutterAdto().flush();
+      expect(sent(), ['opened_cart']);
+
+      signIn = false;
+      await FlutterAdto().flush();
+      expect(sent(), ['opened_cart', 'opened_cart']);
+      // AdTo has it now.
+      await FlutterAdto().flush();
+      expect(sent(), ['opened_cart', 'opened_cart']);
+    });
+  }
+
+  test('a batch AdTo refuses for good is not sent again', () async {
+    h.answer =
+        (r) async =>
+            r.url.path == '/api/v1/events'
+                ? http.Response('{}', 422, headers: {'x-request-id': 'r-422'})
+                : null;
+    await FlutterAdto().initialize(config);
+    await h.settle();
+    await FlutterAdto().trackEvent('opened_cart');
+    await FlutterAdto().flush();
+    await FlutterAdto().flush();
+    expect(
+      h.requests.where((r) => r.url.path == '/api/v1/events'),
+      hasLength(1),
+    );
   });
 
   test('a failed send of events is not followed by a request for every new '

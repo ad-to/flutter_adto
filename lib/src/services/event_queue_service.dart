@@ -12,9 +12,9 @@ enum EventSendOutcome {
   /// Accepted: the batch leaves the queue.
   sent,
 
-  /// Transient failure (network, 5xx, 401/408/429): the batch stays at the
-  /// head and is retried on the next tick, or by a [EventQueueService.flush]
-  /// call before it.
+  /// Transient failure (network, 5xx, 401/408/429, an answer that is not
+  /// AdTo's): the batch stays at the head and is retried on the next tick, or
+  /// by a [EventQueueService.flush] call before it.
   retry,
 
   /// Rejected for good (other 4xx — malformed events): the batch is

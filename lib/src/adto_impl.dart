@@ -2840,6 +2840,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
             body: body,
           )
           .timeout(_httpTimeout);
+      // An answer that names no request is not AdTo's, such as the sign-in
+      // page of a Wi-Fi network: it has not taken the events, and its no
+      // drops none.
+      if (response.headers['x-request-id'] == null) {
+        _log(
+          'Events not sent: the answer (${response.statusCode}) is not from AdTo',
+        );
+        return EventSendOutcome.retry;
+      }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         if (!_canSend(generation)) return EventSendOutcome.sent;
         // {accepted, duplicates, rejected: [{index, error}]}. Rejected

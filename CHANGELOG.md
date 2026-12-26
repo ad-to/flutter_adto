@@ -9,6 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A Wi-Fi sign-in page could take or discard events.** An answer that is not AdTo's (it has no
+  `x-request-id`) counted as sent when it was a 2xx, and dropped the batch when it was a 4xx. The
+  events now stay queued for the next send. A refusal by AdTo still drops them.
 - **A failed send of events was repeated for every new event.** From 20 waiting events on, each
   one sent the batch again: 60 events without a connection made 41 requests. After a send that
   failed and is to be repeated, new events now wait for the next 30-second send. `flush()` still
