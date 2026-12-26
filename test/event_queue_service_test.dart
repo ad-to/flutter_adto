@@ -282,6 +282,89 @@ void main() {
     expect(queue.droppedBatchCount, 0);
   });
 
+  group('after a batch that has to be sent again', () {
+    late List<int> sent;
+    late EventSendOutcome outcome;
+    late void Function() tick;
+    Completer<void>? held;
+
+    Future<EventSendOutcome> send(List<Map<String, Object?>> batch) async {
+      sent.add(batch.length);
+      final answer = outcome;
+      await held?.future;
+      return answer;
+    }
+
+    /// Start the queue, keeping hold of its periodic send.
+    void start() => runZoned(
+      () => queue.start(sender: send),
+      zoneSpecification: ZoneSpecification(
+        createPeriodicTimer: (self, parent, zone, period, run) {
+          final timer = parent.createPeriodicTimer(zone, period, run);
+          tick = () => run(timer);
+          return timer;
+        },
+      ),
+    );
+
+    /// A pause for the send an event may have started to end.
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 20));
+
+    Future<void> addEach(int count) async {
+      for (var i = 0; i < count; i++) {
+        await queue.enqueue(ev('e'));
+        await settle();
+      }
+    }
+
+    setUp(() {
+      sent = [];
+      outcome = EventSendOutcome.retry;
+      held = null;
+      start();
+    });
+
+    test('new events wait for the next tick, or each would send it '
+        'again', () async {
+      await addEach(60);
+      expect(sent, [20]);
+      tick();
+      await settle();
+      expect(sent, [20, 60]);
+      await addEach(1);
+      expect(sent, [20, 60], reason: 'the tick\'s send was kept too');
+
+      // The app's own call does not wait.
+      outcome = EventSendOutcome.sent;
+      await queue.flush();
+      expect(sent, [20, 60, 61]);
+      await addEach(20);
+      expect(sent, [20, 60, 61, 20], reason: 'a success ends the wait');
+    });
+
+    test('a start ends the wait', () async {
+      await addEach(20);
+      queue.stop();
+      start();
+      await addEach(1);
+      expect(sent, [20, 21]);
+    });
+
+    test('a batch sent before an opt-out sets no wait after it', () async {
+      final answer = held = Completer<void>();
+      await addEach(20);
+      queue.stop();
+      await queue.clear();
+      start();
+      answer.complete();
+      await settle();
+      held = null;
+      await addEach(20);
+      expect(sent, [20, 20]);
+    });
+  });
+
   group('per-event ids and the queue TTL', () {
     final uuid = RegExp(
       r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',

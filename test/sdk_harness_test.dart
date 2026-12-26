@@ -3756,6 +3756,31 @@ void main() {
     });
   });
 
+  test('a failed send of events is not followed by a request for every new '
+      'event', () async {
+    var status = 503;
+    h.answer =
+        (r) async =>
+            r.url.path == '/api/v1/events'
+                ? http.Response('{"accepted":1}', status)
+                : null;
+    await FlutterAdto().initialize(config);
+    await h.settle();
+    int requests() =>
+        h.requests.where((r) => r.url.path == '/api/v1/events').length;
+    final before = requests();
+    for (var i = 0; i < 60; i++) {
+      await FlutterAdto().trackEvent('opened_cart');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await h.settle();
+    expect(requests() - before, 1);
+
+    status = 200;
+    await FlutterAdto().flush();
+    expect(requests() - before, 2);
+  });
+
   group('a request without a connection', () {
     test(
       'getAttributionData fails with a network error whose text leaves out the request URL and the device id in it',

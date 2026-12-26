@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A failed send of events was repeated for every new event.** From 20 waiting events on, each
+  one sent the batch again: 60 events without a connection made 41 requests. After a send that
+  failed and is to be repeated, new events now wait for the next 30-second send. `flush()` still
+  sends at once.
 - **A tap could go unclaimed when the answer to the first registration was lost.** The server
   answers a later try with its first verdict and does not read what came with that try. A store
   referrer, copied link or Meta referrer that only the later try had is now claimed after it, in
