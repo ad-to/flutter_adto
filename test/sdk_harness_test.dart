@@ -65,6 +65,14 @@ class Harness {
   int installReferrerReads = 0;
   Completer<void>? installReferrersHold;
 
+  /// What the native getMetaReferrer answers (null: no record).
+  Map<String, Object?>? metaReferrer;
+
+  /// Whether the app's package info answers. Off for a test that fakes
+  /// package_info_plus's channel itself; the plugin keeps the first answer
+  /// it gets for the whole file, so such a test needs a file of its own.
+  bool mockPackageInfo = true;
+
   /// What the native getDomainVerification answers (null: below Android 12).
   Map<String, String>? domainVerification;
 
@@ -75,8 +83,7 @@ class Harness {
   /// Canned answers by path, ahead of the defaults.
   final responses = <String, String>{};
 
-  /// The server's clock: when set, every answer carries its Date header and
-  /// an x-request-id, as the API's own answers do.
+  /// The server's clock: when set, every answer carries its Date header.
   DateTime Function()? serverClock;
 
   /// Answers ahead of [responses], for a reply that waits or depends on the
@@ -112,13 +119,15 @@ class Harness {
     await EventQueueService().resetForTest(directoryProvider: provider);
     SdkConfigStore().resetForTest(directoryProvider: provider);
     DeviceIdentityService().resetForTest();
-    PackageInfo.setMockInitialValues(
-      appName: 'Harness',
-      packageName: 'app.adto.harness',
-      version: '1.0.0',
-      buildNumber: '1',
-      buildSignature: '',
-    );
+    if (mockPackageInfo) {
+      PackageInfo.setMockInitialValues(
+        appName: 'Harness',
+        packageName: 'app.adto.harness',
+        version: '1.0.0',
+        buildNumber: '1',
+        buildSignature: '',
+      );
+    }
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     // The SDK's own native channel: every read answers "nothing" but the
@@ -131,6 +140,8 @@ class Harness {
           return deviceIdHold != null ? deviceIdHold!.future : deviceId;
         case 'getDomainVerification':
           return domainVerification;
+        case 'getMetaReferrer':
+          return metaReferrer;
         case 'getInstallReferrers':
           installReferrerReads++;
           await installReferrersHold?.future;
@@ -185,12 +196,11 @@ class Harness {
       requests.add(request);
       final answered = await answer?.call(request);
       if (answered != null) return answered;
+      // Every answer of AdTo's names its request.
       final json = {
         'content-type': 'application/json',
-        if (serverClock != null) ...{
-          'date': HttpDate.format(serverClock!()),
-          'x-request-id': 'r-${requests.length}',
-        },
+        'x-request-id': 'r-${requests.length}',
+        if (serverClock != null) 'date': HttpDate.format(serverClock!()),
       };
       final canned = responses[request.url.path];
       if (canned != null) return http.Response(canned, 200, headers: json);
@@ -2733,7 +2743,11 @@ void main() {
           return http.Response(
             jsonEncode({
               ...verdict,
-              if (claim) 'claim': 'upgraded' else 'replayed': replayed,
+              if (claim) ...{
+                'claim': 'upgraded',
+                'match_source': 'clipboard',
+              } else
+                'replayed': replayed,
             }),
             200,
             headers: {'content-type': 'application/json'},
@@ -3519,6 +3533,334 @@ void main() {
         expect(await claimsOver(2), isEmpty);
       },
     );
+  });
+
+  group('what only a replayed registration carried', () {
+    const click = 'adto_click=referrer-click-1&adto_l=demo/welcome';
+    const copied = 'https://demo.adto.app/spring?adto_click=abcdefgh1234';
+    const facebook = 'utm_source=apps.facebook.com&utm_content=x';
+    const play = {'status': 'ok', 'referrer': click};
+    const byMeta = {
+      'meta_referrer': facebook,
+      'meta_referrer_ts': 1700000000000,
+      'meta_referrer_is_ct': true,
+    };
+    const all = AdtoConfig(
+      apiKey: 'adto_0123456789abcdef0123456789abcdef',
+      baseUrl: 'https://api.adto.app',
+      linkRootDomain: 'adto.app',
+      fbAppId: '1234',
+      collect: {AdtoCollection.pasteboard},
+    );
+
+    setUp(() {
+      FlutterAdtoImpl.debugIsAndroid = true;
+      addTearDown(() => FlutterAdtoImpl.debugIsAndroid = null);
+      addTearDown(() => FlutterAdto().dispose());
+      h.installReferrers = {'google_play': play};
+      h.pasteboardUrl = copied;
+      h.pasteboardChangeCount = 7;
+      h.metaReferrer = {
+        'referrer': facebook,
+        'ts': 1700000000000,
+        'isCt': true,
+      };
+    });
+
+    Map<String, Object?> wire(String name) =>
+        jsonDecode(File('test/fixtures/wire/$name.json').readAsStringSync())
+            as Map<String, dynamic>;
+
+    /// Answer the registration with [verdict] over the organic one, once
+    /// [held] completes, and each claim as upgraded by [by] after [claim].
+    void serve(
+      Map<String, Object?> verdict, {
+      Completer<void>? held,
+      String by = 'referrer',
+      String outcome = 'upgraded',
+      Future<void> Function()? claim,
+    }) {
+      http.Response ok(Map<String, Object?> body) => http.Response(
+        jsonEncode(body),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+      h.answer = (r) async {
+        if (r.url.path == '/api/v1/app-installs') {
+          await held?.future;
+          return ok({...wire('install-verdict-organic'), ...verdict});
+        }
+        if (!r.url.path.endsWith('/claim')) return null;
+        await claim?.call();
+        return ok({
+          ...wire('install-verdict-matched'),
+          'claim': outcome,
+          'match_source': by,
+        });
+      };
+    }
+
+    List<Map<String, dynamic>> claims() => [
+      for (final r in h.requests)
+        if (r.url.path.endsWith('/claim'))
+          jsonDecode(r.body) as Map<String, dynamic>,
+    ];
+
+    Future<void> launch() async {
+      await FlutterAdto().initialize(all);
+      await h.settle();
+    }
+
+    test(
+      'goes in one claim, so the server picks as it does for a registration',
+      () async {
+        serve({'replayed': true});
+        await launch();
+        expect(claims().single, {
+          'claim_source': 'late_referrer',
+          'install_referrer': click,
+          'referrer_store': 'google_play',
+          'referrer_status': 'ok',
+          'referrer_attempts': anything,
+          'referrer_wait_ms': anything,
+          'attempt': 1,
+          'clipboard_url': copied,
+          ...byMeta,
+        });
+      },
+    );
+
+    for (final (by, clears) in [('clipboard', 1), ('referrer', 0)]) {
+      test('the pasteboard is cleared $clears times when the $by upgrades the '
+          'install', () async {
+        serve({'replayed': true}, by: by);
+        await launch();
+        expect(h.pasteboardClears, clears);
+      });
+    }
+
+    test('the copied link stays on the pasteboard when a claim changes '
+        'nothing, whatever the install was matched by', () async {
+      serve({'replayed': true}, outcome: 'unchanged', by: 'clipboard');
+      await launch();
+      expect(claims(), hasLength(1));
+      expect(h.pasteboardClears, 0);
+    });
+
+    test(
+      'a claim that fails leaves the install to the referrer the next launch '
+      'reads',
+      () async {
+        var offline = true;
+        serve(
+          {'replayed': true},
+          claim: () async {
+            if (offline) throw http.ClientException('offline');
+          },
+        );
+        await launch();
+        expect(claims().single['install_referrer'], click);
+
+        offline = false;
+        await h.relaunch();
+        await launch();
+        final next = claims().single;
+        expect(next['install_referrer'], click);
+        expect(next, isNot(contains('clipboard_url')));
+        expect(next, isNot(contains('meta_referrer')));
+
+        await h.relaunch();
+        await launch();
+        expect(claims(), isEmpty);
+      },
+    );
+
+    test('a referrer that is not final goes beside the other signals, and the '
+        'stores are asked again', () async {
+      const ad = {'status': 'ok', 'referrer': facebook};
+      h.installReferrers = {
+        'google_play': ad,
+        'samsung': {'status': 'error', 'installer': true},
+      };
+      serve({'replayed': true});
+      await launch();
+      expect(claims().single['install_referrer'], facebook);
+      expect(claims().single['referrer_status'], 'error');
+      expect(claims().single['clipboard_url'], copied);
+
+      h.installReferrers = {
+        'google_play': ad,
+        'samsung': {'status': 'ok', 'referrer': click, 'installer': true},
+      };
+      await h.relaunch();
+      await launch();
+      expect(claims().single['install_referrer'], click);
+      expect(claims().single['referrer_status'], 'ok');
+    });
+
+    /// A launch whose registration is not answered until the returned call.
+    Future<Future<void> Function()> launchUnanswered(
+      Map<String, Object?> verdict,
+    ) async {
+      final held = Completer<void>();
+      serve(verdict, held: held);
+      final initialized = FlutterAdto().initialize(all);
+      await h.settle();
+      expect(h.paths, contains('POST /api/v1/app-installs'));
+      return () async {
+        held.complete();
+        await initialized;
+        await h.settle();
+      };
+    }
+
+    test(
+      'nothing is claimed for a consent withdrawn while the registration was '
+      'out, even once given again',
+      () async {
+        final answer = await launchUnanswered({'replayed': true});
+        await FlutterAdto().setEnabled(false);
+        await FlutterAdto().setEnabled(true);
+        await answer();
+        expect(claims(), isEmpty);
+      },
+    );
+
+    test('a referrer the stores answer with late is not claimed once consent '
+        'was withdrawn, even given again', () async {
+      h.pasteboardUrl = null;
+      h.metaReferrer = null;
+      h.installReferrersHold = Completer<void>();
+      serve({});
+      await FlutterAdto().initialize(
+        const AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          installReferrerTimeout: Duration(milliseconds: 1),
+        ),
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+      // The registration left without the referrer.
+      final sent = h.requests.singleWhere(
+        (r) => r.url.path == '/api/v1/app-installs',
+      );
+      expect(jsonDecode(sent.body), isNot(contains('install_referrer')));
+      await FlutterAdto().setEnabled(false);
+      await FlutterAdto().setEnabled(true);
+      h.installReferrersHold!.complete();
+      h.installReferrersHold = null;
+      await h.settle();
+      expect(claims(), isEmpty);
+    });
+
+    test('a link pasted after consent was given again is claimed, though the '
+        'registration was sent before', () async {
+      h.pasteboardUrl = null;
+      final answer = await launchUnanswered({});
+      await FlutterAdto().setEnabled(false);
+      await FlutterAdto().setEnabled(true);
+      await h.paste(copied);
+      await h.settle();
+      await answer();
+      expect(claims(), [
+        {'claim_source': 'paste_control', 'clipboard_url': copied},
+      ]);
+    });
+
+    test("Meta's referrer is left out once the install is credited with "
+        'it', () async {
+      h.installReferrers = {
+        'google_play': {'status': 'ok'},
+      };
+      h.pasteboardUrl = null;
+      serve({
+        'replayed': true,
+        'matched': true,
+        'match_source': 'referrer',
+        'referrer_source': 'meta',
+      });
+      await launch();
+      expect(claims(), isEmpty);
+    });
+
+    test('nothing is claimed when the server read the registration', () async {
+      serve({'replayed': false});
+      await launch();
+      expect(claims(), isEmpty);
+    });
+  });
+
+  for (final status in [200, 403, 422]) {
+    test("an answer $status that is not AdTo's, such as a sign-in page, takes "
+        'no event and drops none', () async {
+      var signIn = true;
+      h.answer =
+          (r) async =>
+              signIn && r.url.path == '/api/v1/events'
+                  ? http.Response('<html>Sign in</html>', status)
+                  : null;
+      await FlutterAdto().initialize(config);
+      await h.settle();
+      List<Object?> sent() => [
+        for (final r in h.requests)
+          if (r.url.path == '/api/v1/events')
+            for (final e in (jsonDecode(r.body) as Map)['events'] as List)
+              (e as Map)['event_name'],
+      ];
+      await FlutterAdto().trackEvent('opened_cart');
+      await FlutterAdto().flush();
+      expect(sent(), ['opened_cart']);
+
+      signIn = false;
+      await FlutterAdto().flush();
+      expect(sent(), ['opened_cart', 'opened_cart']);
+      // AdTo has it now.
+      await FlutterAdto().flush();
+      expect(sent(), ['opened_cart', 'opened_cart']);
+    });
+  }
+
+  test('a batch AdTo refuses for good is not sent again', () async {
+    h.answer =
+        (r) async =>
+            r.url.path == '/api/v1/events'
+                ? http.Response('{}', 422, headers: {'x-request-id': 'r-422'})
+                : null;
+    await FlutterAdto().initialize(config);
+    await h.settle();
+    await FlutterAdto().trackEvent('opened_cart');
+    await FlutterAdto().flush();
+    await FlutterAdto().flush();
+    expect(
+      h.requests.where((r) => r.url.path == '/api/v1/events'),
+      hasLength(1),
+    );
+  });
+
+  test('a failed send of events is not followed by a request for every new '
+      'event', () async {
+    var status = 503;
+    h.answer =
+        (r) async =>
+            r.url.path == '/api/v1/events'
+                ? http.Response('{"accepted":1}', status)
+                : null;
+    await FlutterAdto().initialize(config);
+    await h.settle();
+    int requests() =>
+        h.requests.where((r) => r.url.path == '/api/v1/events').length;
+    final before = requests();
+    for (var i = 0; i < 60; i++) {
+      await FlutterAdto().trackEvent('opened_cart');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await h.settle();
+    expect(requests() - before, 1);
+
+    status = 200;
+    await FlutterAdto().flush();
+    expect(requests() - before, 2);
   });
 
   group('a request without a connection', () {

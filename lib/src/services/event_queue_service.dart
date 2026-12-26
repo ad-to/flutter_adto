@@ -12,8 +12,9 @@ enum EventSendOutcome {
   /// Accepted: the batch leaves the queue.
   sent,
 
-  /// Transient failure (network, 5xx, 401/408/429): the batch stays at the
-  /// head and is retried on the next tick.
+  /// Transient failure (network, 5xx, 401/408/429, an answer that is not
+  /// AdTo's): the batch stays at the head and is retried on the next tick, or
+  /// by a [EventQueueService.flush] call before it.
   retry,
 
   /// Rejected for good (other 4xx — malformed events): the batch is
@@ -34,7 +35,8 @@ typedef EventBatchSender =
 /// events or every 30 s, at most 1000 queued events, batches of 100, 32 KB
 /// ceiling per serialized event. Delivery is at-least-once; a failed batch
 /// stays at the head of the queue for the next tick unless the server
-/// rejected it for good ([EventSendOutcome.drop]).
+/// rejected it for good ([EventSendOutcome.drop]). Until that tick, new
+/// events do not send it again.
 ///
 /// Each event is stamped with a `client_event_id` when it is queued and
 /// persisted with it, so a resend is byte-identical and the server stores it
@@ -69,6 +71,10 @@ class EventQueueService {
   EventBatchSender? _sender;
   Future<void>? _flushing;
   bool _flushAfterRestart = false;
+
+  /// The last batch has to be sent again. New events do not start that before
+  /// the next tick, or each of them would.
+  bool _waitsForTick = false;
   int _droppedEvents = 0;
   int _droppedBatches = 0;
 
@@ -99,6 +105,7 @@ class EventQueueService {
     _sender = sender;
     _flushing = null;
     _flushAfterRestart = false;
+    _waitsForTick = false;
     _droppedEvents = 0;
     _droppedBatches = 0;
     _epoch++;
@@ -122,7 +129,11 @@ class EventQueueService {
     // sender is still waiting for an install or an HTTP response.
     if (_sender == null && _flushing != null) _flushAfterRestart = true;
     _sender = sender;
-    _timer ??= Timer.periodic(_flushInterval, (_) => flush());
+    _waitsForTick = false;
+    _timer ??= Timer.periodic(_flushInterval, (_) {
+      _waitsForTick = false;
+      flush();
+    });
   }
 
   /// Number of events currently queued (visible for tests/diagnostics).
@@ -192,7 +203,7 @@ class EventQueueService {
 
   /// Queue one event. Oversized events, and events that are not JSON, are
   /// dropped (counted) and never throw to or block the caller. Triggers a
-  /// flush once the threshold is reached.
+  /// flush once the threshold is reached, unless the last batch was kept.
   Future<void> enqueue(
     Map<String, Object?> input, {
     bool deduplicateIdentify = false,
@@ -236,7 +247,7 @@ class EventQueueService {
       _droppedEvents++;
     }
     await _persist();
-    if (_queue.length >= _flushThreshold) {
+    if (_queue.length >= _flushThreshold && !_waitsForTick) {
       unawaited(flush());
     }
   }
@@ -266,9 +277,15 @@ class EventQueueService {
       if (sender == null || _flushAfterRestart || epoch != _epoch) return;
       final batch = _queue.take(_maxBatchSize).toList();
       if (batch.isEmpty) return;
-      final outcome = await sender(batch);
+      EventSendOutcome outcome;
+      try {
+        outcome = await sender(batch);
+      } catch (_) {
+        outcome = EventSendOutcome.retry;
+      }
       // Cleared while it was sent: the batch is no longer at the head.
       if (epoch != _epoch) return;
+      _waitsForTick = outcome == EventSendOutcome.retry;
       switch (outcome) {
         case EventSendOutcome.sent:
         case EventSendOutcome.drop:
@@ -282,7 +299,7 @@ class EventQueueService {
           break;
       }
     } catch (_) {
-      // Sender errors mean "retry later" — the batch stays queued.
+      // The file could not be read or written: what is queued stays.
     }
   }
 

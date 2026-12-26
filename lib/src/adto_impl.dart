@@ -99,8 +99,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   static bool? debugIsIOS;
   static bool get _isIOS => debugIsIOS ?? Platform.isIOS;
 
-  /// Tests run on the host: true stands in for Android in the install
-  /// referrer reads and the check for a launch from the recents screen.
+  /// Tests run on the host: true stands in for Android wherever the SDK
+  /// asks [_isAndroid].
   @visibleForTesting
   static bool? debugIsAndroid;
   static bool get _isAndroid => debugIsAndroid ?? Platform.isAndroid;
@@ -273,7 +273,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
   /// A paste-control link (with its read's mark) that arrived before the
   /// install id existed.
-  _PastedLink? _pendingPaste;
+  ({_PastedLink link, int generation})? _pendingPaste;
 
   /// Android: the launch came from recents (stale intent data) and the
   /// intent's referrer package.
@@ -1931,18 +1931,32 @@ final class FlutterAdtoImpl implements FlutterAdto {
               : 'App install tracked as organic${response.routing != null ? ' (routing candidate: ${response.routing!.slug})' : ''}',
         );
 
-        if (!_canSend(generation)) return const _InstallRun.settled();
-        // A store referrer or copied link that a replayed registration
-        // carried, and the server has not read, is claimed now. A referrer
-        // that is not final waits for the next launch, which asks the stores
-        // again.
-        if (referrerUnseen && outcome.referrer.isDefinitive) {
-          unawaited(_claimReferrer(outcome.referrer, generation));
+        if (!_canSend(generation)) {
+          _claimPendingPaste();
+          return const _InstallRun.settled();
         }
-        if (sent != null &&
-            response.replayed &&
-            response.matchSource != 'clipboard') {
-          unawaited(_claimClipboard(sent, source: 'clipboard'));
+        // What a replayed registration carried and the server has not read is
+        // claimed now, all in one claim: the server tries the signals in the
+        // order it tries a registration's, and a claim that fails cannot leave
+        // a later signal to take the install from the store referrer. A
+        // referrer that is not final names no tap, so no signal can take the
+        // install from it: it goes beside another one only so that the server
+        // has it, and alone it waits for the next launch, which asks the
+        // stores again.
+        if (response.replayed) {
+          final copied = response.matchSource == 'clipboard' ? null : sent;
+          final meta = response.referrerSource == 'meta' ? null : outcome.meta;
+          final carried =
+              referrerUnseen &&
+              (outcome.referrer.isDefinitive || copied != null || meta != null);
+          unawaited(
+            _claimSignals(
+              carried ? outcome.referrer : null,
+              generation,
+              copied: copied,
+              meta: meta,
+            ),
+          );
         }
         // Signals that were still in flight when the POST left: the native
         // referrer retry, the pasteboard alert the user answered late, the
@@ -1950,7 +1964,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         final lateReferrer = outcome.lateReferrer;
         if (lateReferrer != null) {
           unawaited(
-            lateReferrer.then((result) => _claimReferrer(result, generation)),
+            lateReferrer.then((result) => _claimSignals(result, generation)),
           );
         }
         final lateClipboard = outcome.lateClipboard;
@@ -1958,17 +1972,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
           unawaited(
             lateClipboard.then(
               (link) =>
-                  link == null || !_canSend(generation)
+                  link == null
                       ? null
-                      : _claimClipboard(link, source: 'clipboard'),
+                      : _claimClipboard(
+                        link,
+                        source: 'clipboard',
+                        generation: generation,
+                      ),
             ),
           );
         }
-        final pendingPaste = _pendingPaste;
-        if (pendingPaste != null) {
-          _pendingPaste = null;
-          unawaited(_claimClipboard(pendingPaste, source: 'paste_control'));
-        }
+        _claimPendingPaste();
         return const _InstallRun.settled();
       } catch (e) {
         // Downgrade the claim to a retry marker: a later try, in this
@@ -2024,7 +2038,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     const none = (read: null, late: null);
     final config = _config;
     if (config == null) return none;
-    if (!_isIOS && !Platform.isAndroid) return none;
+    if (!_isIOS && !_isAndroid) return none;
     if (!_readClipboard(config)) return none;
     try {
       final hasUrl = await _identifierChannel.pasteboardHasUrl().timeout(
@@ -2139,7 +2153,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
             : Future<String?>.value(null);
     final fbAppId = config.fbAppId ?? _sdkConfig.config?.fbAppId;
     final metaReferrerFuture =
-        (fbAppId != null && fbAppId.trim().isNotEmpty && Platform.isAndroid)
+        (fbAppId != null && fbAppId.trim().isNotEmpty && _isAndroid)
             ? _guard(() => _identifierChannel.getMetaReferrer(fbAppId))
             : Future<MetaReferrer?>.value(null);
     // A recovery registration happens mid-session; the
@@ -2295,6 +2309,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
+      meta: metaReferrer,
     );
   }
 
@@ -2386,57 +2401,100 @@ final class FlutterAdtoImpl implements FlutterAdto {
   String? get _trackedInstallId =>
       _lastInstallId ?? _installState.current?.installId ?? _sdkState.installId;
 
-  /// Send a referrer read that happened after the registration, unless
-  /// consent changed since [generation], when the read began. A final
-  /// answer settles the question: the sentinel's `referrer_claimed` flag is
-  /// written only once the server acknowledged it (Adjust's ack-gated
-  /// install-referrer flag). A referrer whose status is not final goes only
+  /// One claim with signals the server has not read: a referrer read after
+  /// the registration, or what a replayed registration carried. The server
+  /// tries them in the order it tries a registration's.
+  ///
+  /// A final referrer settles the question, marked claimed only once the
+  /// server acknowledged it. A referrer whose status is not final goes only
   /// while the server has none from this install (`referrer_sent`), and
-  /// leaves the question open.
-  Future<void> _claimReferrer(ReferrerResult referrer, int generation) async {
+  /// leaves the question open. A copied link or Meta referrer in a claim that
+  /// fails is not sent again: later launches do not read them.
+  Future<void> _claimSignals(
+    ReferrerResult? read,
+    int generation, {
+    _PastedLink? copied,
+    MetaReferrer? meta,
+  }) async {
     if (!_canSend(generation)) return;
     final installId = _trackedInstallId;
     if (installId == null || _config == null) return;
     final state = _installState.current;
-    if (state?.referrerClaimed == true) return;
-    if (!referrer.isDefinitive &&
-        (!referrer.hasReferrer || state?.referrerSent == true)) {
-      return;
-    }
+    final owed =
+        read != null &&
+        state?.referrerClaimed != true &&
+        (read.isDefinitive ||
+            (read.hasReferrer && state?.referrerSent != true));
+    final referrer = owed ? read : null;
+    if (referrer == null && copied == null && meta == null) return;
     try {
       final verdict = await _claim(installId, {
-        'claim_source': 'late_referrer',
-        if (referrer.hasReferrer) 'install_referrer': referrer.referrer,
-        if (referrer.hasReferrer) 'referrer_store': referrer.store,
-        'referrer_status': referrer.status,
-        'referrer_attempts': referrer.attempts,
-        'referrer_wait_ms': referrer.waitMs,
-        if (referrer.clickTs != null) 'referrer_click_ts': referrer.clickTs,
-        if (referrer.installBeginTs != null)
-          'install_begin_ts': referrer.installBeginTs,
-        if (referrer.clickServerTs != null)
-          'referrer_click_server_ts': referrer.clickServerTs,
-        if (referrer.installBeginServerTs != null)
-          'install_begin_server_ts': referrer.installBeginServerTs,
-        if (referrer.installVersion != null)
-          'install_version': referrer.installVersion,
-        if (referrer.instant != null) 'google_play_instant': referrer.instant,
-        if (_installState.current != null)
-          'attempt': _installState.current!.attempt,
+        'claim_source':
+            referrer == null && copied != null ? 'clipboard' : 'late_referrer',
+        if (referrer != null) ..._referrerClaimFields(referrer),
+        if (copied != null) 'clipboard_url': copied.url,
+        if (meta != null) ...{
+          'meta_referrer': meta.referrer,
+          if (meta.ts != null) 'meta_referrer_ts': meta.ts,
+          if (meta.isCt != null) 'meta_referrer_is_ct': meta.isCt,
+        },
       });
+      if (copied != null &&
+          verdict?.claim == 'upgraded' &&
+          verdict?.matchSource == 'clipboard') {
+        unawaited(_pasteboard.clearIfUnchanged(copied.mark));
+      }
       // Acknowledged: a final answer, or an install the server no longer
       // knows (404), settles the question.
-      if (referrer.isDefinitive || verdict == null) {
-        await _installState.markReferrerClaimed(referrer.status);
-      } else {
-        await _installState.markReferrerSent();
+      if (referrer != null) {
+        if (referrer.isDefinitive || verdict == null) {
+          await _installState.markReferrerClaimed(referrer.status);
+        } else {
+          await _installState.markReferrerSent();
+        }
       }
       if (verdict == null) {
         _log('Install claim: unknown install, referrer retries stopped');
       }
     } catch (e) {
-      _log('Late referrer claim failed, will retry next launch: $e');
+      _log('Install claim failed, a referrer in it is retried next launch: $e');
     }
+  }
+
+  /// What a claim says about a store referrer read.
+  Map<String, dynamic> _referrerClaimFields(ReferrerResult referrer) => {
+    if (referrer.hasReferrer) 'install_referrer': referrer.referrer,
+    if (referrer.hasReferrer) 'referrer_store': referrer.store,
+    'referrer_status': referrer.status,
+    'referrer_attempts': referrer.attempts,
+    'referrer_wait_ms': referrer.waitMs,
+    if (referrer.clickTs != null) 'referrer_click_ts': referrer.clickTs,
+    if (referrer.installBeginTs != null)
+      'install_begin_ts': referrer.installBeginTs,
+    if (referrer.clickServerTs != null)
+      'referrer_click_server_ts': referrer.clickServerTs,
+    if (referrer.installBeginServerTs != null)
+      'install_begin_server_ts': referrer.installBeginServerTs,
+    if (referrer.installVersion != null)
+      'install_version': referrer.installVersion,
+    if (referrer.instant != null) 'google_play_instant': referrer.instant,
+    if (_installState.current != null)
+      'attempt': _installState.current!.attempt,
+  };
+
+  /// A link pasted before there was an install to claim it on, under the
+  /// consent it was pasted under.
+  void _claimPendingPaste() {
+    final pending = _pendingPaste;
+    if (pending == null) return;
+    _pendingPaste = null;
+    unawaited(
+      _claimClipboard(
+        pending.link,
+        source: 'paste_control',
+        generation: pending.generation,
+      ),
+    );
   }
 
   /// An AdTo URL from the pasteboard (late alert answer) or the paste
@@ -2445,10 +2503,12 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<void> _claimClipboard(
     _PastedLink link, {
     required String source,
+    required int generation,
   }) async {
+    if (!_canSend(generation)) return;
     final installId = _trackedInstallId;
     if (installId == null) {
-      _pendingPaste = link;
+      _pendingPaste = (link: link, generation: generation);
       return;
     }
     try {
@@ -2483,8 +2543,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final generation = _consentGeneration;
     unawaited(() async {
       final link = (url: url.trim(), mark: await _pasteboard.remember());
-      if (!_canSend(generation)) return;
-      await _claimClipboard(link, source: 'paste_control');
+      await _claimClipboard(
+        link,
+        source: 'paste_control',
+        generation: generation,
+      );
     }());
   }
 
@@ -2512,10 +2575,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
           provider: config.installReferrerProvider,
           isAndroid: _isAndroid,
         );
-        await _claimReferrer(read.result, generation);
+        await _claimSignals(read.result, generation);
         final late = read.late;
         if (late != null) {
-          unawaited(late.then((result) => _claimReferrer(result, generation)));
+          unawaited(late.then((result) => _claimSignals(result, generation)));
         }
       }
 
@@ -2777,6 +2840,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
             body: body,
           )
           .timeout(_httpTimeout);
+      // An answer that names no request is not AdTo's, such as the sign-in
+      // page of a Wi-Fi network: it has not taken the events, and its no
+      // drops none.
+      if (response.headers['x-request-id'] == null) {
+        _log(
+          'Events not sent: the answer (${response.statusCode}) is not from AdTo',
+        );
+        return EventSendOutcome.retry;
+      }
       if (response.statusCode >= 200 && response.statusCode < 300) {
         if (!_canSend(generation)) return EventSendOutcome.sent;
         // {accepted, duplicates, rejected: [{index, error}]}. Rejected
@@ -3240,6 +3312,7 @@ class _InstallOutcome {
     this.lateReferrer,
     this.lateClipboard,
     this.clipboard,
+    this.meta,
   });
 
   final AdtoAppInstallResponse response;
@@ -3250,6 +3323,9 @@ class _InstallOutcome {
   /// The pasteboard link that rode on the registration, with its read's
   /// mark (cleared only if the verdict credited it).
   final _PastedLink? clipboard;
+
+  /// Meta's on-device referrer as it rode on the registration.
+  final MetaReferrer? meta;
 }
 
 /// A link read from the pasteboard, with the pasteboard's change

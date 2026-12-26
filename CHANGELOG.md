@@ -9,12 +9,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A Wi-Fi sign-in page could take or discard events.** An answer that is not AdTo's (it has no
+  `x-request-id`) counted as sent when it was a 2xx, and dropped the batch when it was a 4xx. The
+  events now stay queued for the next send. A refusal by AdTo still drops them.
+- **A failed send of events was repeated for every new event.** From 20 waiting events on, each
+  one sent the batch again: 60 events without a connection made 41 requests. After a send that
+  failed and is to be repeated, new events now wait for the next 30-second send. `flush()` still
+  sends at once.
 - **A tap could go unclaimed when the answer to the first registration was lost.** The server
   answers a later try with its first verdict and does not read what came with that try. A store
-  referrer or a copied link that only the later try had is now claimed after it.
+  referrer, copied link or Meta referrer that only the later try had is now claimed after it, in
+  one claim that the server reads as it reads a registration.
+- **A link pasted with `AdtoPasteButton` was never claimed** when `setEnabled(false)` and then
+  `setEnabled(true)` came while the first registration was on its way, and the paste after them.
+  It is now claimed when that registration is answered.
 - **On an account with several apps, `createLink` and `createReferralLink` made the link for the
-  oldest one.** Both now send `package_name` and `platform`, so a new link belongs to the app that
-  made it. `appId` still wins.
+  oldest one.** Both now send `package_name` and `platform`. When the dashboard has that package
+  name or bundle ID, a new link belongs to the app that made it; otherwise it still goes to the
+  oldest app. `appId` still wins.
 - **`diagnostics()` said that a link host the user had chosen by hand opens the browser.** On
   Android its links open the app, on that phone only, unless opening supported links is turned
   off for the app, and the warning now says so.
