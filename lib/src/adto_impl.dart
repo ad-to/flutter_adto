@@ -1932,17 +1932,29 @@ final class FlutterAdtoImpl implements FlutterAdto {
         );
 
         if (!_canSend(generation)) return const _InstallRun.settled();
-        // A store referrer or copied link that a replayed registration
-        // carried, and the server has not read, is claimed now. A referrer
-        // that is not final waits for the next launch, which asks the stores
-        // again.
-        if (referrerUnseen && outcome.referrer.isDefinitive) {
-          unawaited(_claimReferrer(outcome.referrer, generation));
-        }
-        if (sent != null &&
-            response.replayed &&
-            response.matchSource != 'clipboard') {
-          unawaited(_claimClipboard(sent, source: 'clipboard'));
+        // What a replayed registration carried and the server has not read is
+        // claimed now, one claim after another in the order a registration
+        // tries the signals, so that the network does not decide which link
+        // wins. A referrer that is not final waits for the next launch, which
+        // asks the stores again.
+        if (response.replayed) {
+          final referrer = outcome.referrer;
+          final meta = outcome.meta;
+          unawaited(() async {
+            if (referrerUnseen && referrer.isDefinitive) {
+              await _claimReferrer(referrer, generation);
+            }
+            if (sent != null && response.matchSource != 'clipboard') {
+              await _claimClipboard(
+                sent,
+                source: 'clipboard',
+                generation: generation,
+              );
+            }
+            if (meta != null && response.referrerSource != 'meta') {
+              await _claimMetaReferrer(meta, generation);
+            }
+          }());
         }
         // Signals that were still in flight when the POST left: the native
         // referrer retry, the pasteboard alert the user answered late, the
@@ -1958,16 +1970,26 @@ final class FlutterAdtoImpl implements FlutterAdto {
           unawaited(
             lateClipboard.then(
               (link) =>
-                  link == null || !_canSend(generation)
+                  link == null
                       ? null
-                      : _claimClipboard(link, source: 'clipboard'),
+                      : _claimClipboard(
+                        link,
+                        source: 'clipboard',
+                        generation: generation,
+                      ),
             ),
           );
         }
         final pendingPaste = _pendingPaste;
         if (pendingPaste != null) {
           _pendingPaste = null;
-          unawaited(_claimClipboard(pendingPaste, source: 'paste_control'));
+          unawaited(
+            _claimClipboard(
+              pendingPaste,
+              source: 'paste_control',
+              generation: generation,
+            ),
+          );
         }
         return const _InstallRun.settled();
       } catch (e) {
@@ -2024,7 +2046,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     const none = (read: null, late: null);
     final config = _config;
     if (config == null) return none;
-    if (!_isIOS && !Platform.isAndroid) return none;
+    if (!_isIOS && !_isAndroid) return none;
     if (!_readClipboard(config)) return none;
     try {
       final hasUrl = await _identifierChannel.pasteboardHasUrl().timeout(
@@ -2139,7 +2161,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
             : Future<String?>.value(null);
     final fbAppId = config.fbAppId ?? _sdkConfig.config?.fbAppId;
     final metaReferrerFuture =
-        (fbAppId != null && fbAppId.trim().isNotEmpty && Platform.isAndroid)
+        (fbAppId != null && fbAppId.trim().isNotEmpty && _isAndroid)
             ? _guard(() => _identifierChannel.getMetaReferrer(fbAppId))
             : Future<MetaReferrer?>.value(null);
     // A recovery registration happens mid-session; the
@@ -2295,6 +2317,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
+      meta: metaReferrer,
     );
   }
 
@@ -2439,13 +2462,33 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
   }
 
+  /// Meta's on-device referrer, when a replayed registration carried it. A
+  /// claim that fails is not sent again: later launches do not read it.
+  Future<void> _claimMetaReferrer(MetaReferrer meta, int generation) async {
+    if (!_canSend(generation)) return;
+    final installId = _trackedInstallId;
+    if (installId == null) return;
+    try {
+      await _claim(installId, {
+        'claim_source': 'late_referrer',
+        'meta_referrer': meta.referrer,
+        if (meta.ts != null) 'meta_referrer_ts': meta.ts,
+        if (meta.isCt != null) 'meta_referrer_is_ct': meta.isCt,
+      });
+    } catch (e) {
+      _log('Meta referrer claim failed: $e');
+    }
+  }
+
   /// An AdTo URL from the pasteboard (late alert answer) or the paste
   /// control, sent as a deterministic claim. An upgraded verdict
   /// clears the pasteboard, against the mark of the read that found it.
   Future<void> _claimClipboard(
     _PastedLink link, {
     required String source,
+    required int generation,
   }) async {
+    if (!_canSend(generation)) return;
     final installId = _trackedInstallId;
     if (installId == null) {
       _pendingPaste = link;
@@ -2483,8 +2526,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final generation = _consentGeneration;
     unawaited(() async {
       final link = (url: url.trim(), mark: await _pasteboard.remember());
-      if (!_canSend(generation)) return;
-      await _claimClipboard(link, source: 'paste_control');
+      await _claimClipboard(
+        link,
+        source: 'paste_control',
+        generation: generation,
+      );
     }());
   }
 
@@ -3240,6 +3286,7 @@ class _InstallOutcome {
     this.lateReferrer,
     this.lateClipboard,
     this.clipboard,
+    this.meta,
   });
 
   final AdtoAppInstallResponse response;
@@ -3250,6 +3297,9 @@ class _InstallOutcome {
   /// The pasteboard link that rode on the registration, with its read's
   /// mark (cleared only if the verdict credited it).
   final _PastedLink? clipboard;
+
+  /// Meta's on-device referrer as it rode on the registration.
+  final MetaReferrer? meta;
 }
 
 /// A link read from the pasteboard, with the pasteboard's change
