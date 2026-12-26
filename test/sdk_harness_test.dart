@@ -3579,6 +3579,7 @@ void main() {
       Map<String, Object?> verdict, {
       Completer<void>? held,
       String by = 'referrer',
+      String outcome = 'upgraded',
       Future<void> Function()? claim,
     }) {
       http.Response ok(Map<String, Object?> body) => http.Response(
@@ -3595,7 +3596,7 @@ void main() {
         await claim?.call();
         return ok({
           ...wire('install-verdict-matched'),
-          'claim': 'upgraded',
+          'claim': outcome,
           'match_source': by,
         });
       };
@@ -3639,6 +3640,14 @@ void main() {
         expect(h.pasteboardClears, clears);
       });
     }
+
+    test('the copied link stays on the pasteboard when a claim changes '
+        'nothing, whatever the install was matched by', () async {
+      serve({'replayed': true}, outcome: 'unchanged', by: 'clipboard');
+      await launch();
+      expect(claims(), hasLength(1));
+      expect(h.pasteboardClears, 0);
+    });
 
     test(
       'a claim that fails leaves the install to the referrer the next launch '
@@ -3718,6 +3727,34 @@ void main() {
         expect(claims(), isEmpty);
       },
     );
+
+    test('a referrer the stores answer with late is not claimed once consent '
+        'was withdrawn, even given again', () async {
+      h.pasteboardUrl = null;
+      h.metaReferrer = null;
+      h.installReferrersHold = Completer<void>();
+      serve({});
+      await FlutterAdto().initialize(
+        const AdtoConfig(
+          apiKey: 'adto_0123456789abcdef0123456789abcdef',
+          baseUrl: 'https://api.adto.app',
+          linkRootDomain: 'adto.app',
+          installReferrerTimeout: Duration(milliseconds: 1),
+        ),
+      );
+      await Future<void>.delayed(const Duration(seconds: 1));
+      // The registration left without the referrer.
+      final sent = h.requests.singleWhere(
+        (r) => r.url.path == '/api/v1/app-installs',
+      );
+      expect(jsonDecode(sent.body), isNot(contains('install_referrer')));
+      await FlutterAdto().setEnabled(false);
+      await FlutterAdto().setEnabled(true);
+      h.installReferrersHold!.complete();
+      h.installReferrersHold = null;
+      await h.settle();
+      expect(claims(), isEmpty);
+    });
 
     test('a link pasted after consent was given again is claimed, though the '
         'registration was sent before', () async {

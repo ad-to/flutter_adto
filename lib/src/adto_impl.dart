@@ -99,9 +99,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   static bool? debugIsIOS;
   static bool get _isIOS => debugIsIOS ?? Platform.isIOS;
 
-  /// Tests run on the host: true stands in for Android in the install
-  /// referrer reads, the first-launch pasteboard read, Meta's referrer read
-  /// and the check for a launch from the recents screen.
+  /// Tests run on the host: true stands in for Android wherever the SDK
+  /// asks [_isAndroid].
   @visibleForTesting
   static bool? debugIsAndroid;
   static bool get _isAndroid => debugIsAndroid ?? Platform.isAndroid;
@@ -1940,9 +1939,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
         // claimed now, all in one claim: the server tries the signals in the
         // order it tries a registration's, and a claim that fails cannot leave
         // a later signal to take the install from the store referrer. A
-        // referrer that is not final goes only beside another signal, which
-        // would otherwise get ahead of it; alone it waits for the next launch,
-        // which asks the stores again.
+        // referrer that is not final names no tap, so no signal can take the
+        // install from it: it goes beside another one only so that the server
+        // has it, and alone it waits for the next launch, which asks the
+        // stores again.
         if (response.replayed) {
           final copied = response.matchSource == 'clipboard' ? null : sent;
           final meta = response.referrerSource == 'meta' ? null : outcome.meta;
