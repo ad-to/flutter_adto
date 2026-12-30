@@ -108,4 +108,24 @@ void main() {
       expect(classifyInstallState(isAndroid: false), isNull);
     });
   });
+
+  test('a new iOS install needs both dates, and a build that is not newer '
+      'than the folders by more than a day', () {
+    const day = 86400000;
+    const t0 = 1700000000000;
+    for (final (executable, library, isNew) in [
+      (t0 - 30 * day, t0, true),
+      (t0 + day, t0, true),
+      (t0 + day + 1, t0, false),
+      (null, t0, false),
+      (t0, null, false),
+      (null, null, false),
+    ]) {
+      expect(
+        isNewIosInstall(executableCtimeTs: executable, libraryCtimeTs: library),
+        isNew,
+        reason: '$executable $library',
+      );
+    }
+  });
 }

@@ -12,10 +12,15 @@ int iosMajorVersion(String operatingSystemVersion) {
 /// Whether reading the AdServices attribution token on this iOS version
 /// resets the SKAdNetwork 4 conversion values the app has set before. Kochava
 /// and Singular found it in August 2023; Apple says iOS 16.6 fixes it.
-/// Conversion values of that kind exist from iOS 16.1.
+/// Conversion values of that kind exist from iOS 16.1. A version that cannot
+/// be read counts as one that does.
 bool attributionTokenResetsConversionValues(String operatingSystemVersion) {
-  final m = RegExp(r'(\d{1,3})\.(\d{1,3})').firstMatch(operatingSystemVersion);
-  if (m == null || m.group(1) != '16') return false;
-  final minor = int.parse(m.group(2)!);
-  return minor >= 1 && minor < 6;
+  final m = RegExp(
+    r'^(?:Version\s+)?(\d{1,3})(?:\.(\d{1,3}))?(?:\.\d+)*(?:\s|$)',
+  ).firstMatch(operatingSystemVersion.trim());
+  if (m == null) return true;
+  if (m.group(1) != '16') return false;
+  final minor = m.group(2);
+  if (minor == null) return true;
+  return int.parse(minor) >= 1 && int.parse(minor) < 6;
 }

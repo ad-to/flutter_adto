@@ -34,11 +34,13 @@ import 'sdk_storage.dart';
 ///    the sdk_click is sent).
 ///  - `referrer_sent`: the server has a referrer from this install. A
 ///    referrer whose status is not final is sent only while it has none.
-///  - `asa_owed`: this install was registered while the Apple Ads token was
-///    wanted but not ready. Only then does a later launch claim one that is on
-///    by default. A file without it owes none, so installs that an older
-///    version registered, when the token was off by default, send none after
-///    the update.
+///  - `asa_owed`: a new install whose Apple Ads token the server is not known
+///    to have. Without an app that names the token in `collect`, only such an
+///    install sends it. Written once, in the write that starts the first try of
+///    a new iOS install ([InstallStateStore.begin]), kept over tries and
+///    launches, and settled when the registration ends. Nothing else makes it,
+///    so a file of an older version, an update and an install the server lost
+///    never have it.
 ///
 /// Pure JSON, best-effort I/O (never throws into app code), test-injectable
 /// directory like the other stores. Each write replaces the file in one step
@@ -94,8 +96,8 @@ class InstallState {
   /// obtained.
   final bool asaClaimed;
 
-  /// A try of this SDK registered (or tried to register) the install without
-  /// the Apple Ads token, which it wanted. False in a file written without it.
+  /// This SDK saw the install begin, and the server is not known to have its
+  /// Apple Ads token. False in a file written without it.
   final bool asaOwed;
 
   /// The install id the server answered `install_not_found` for; this
@@ -266,6 +268,10 @@ class InstallStateStore {
 
   File? _file;
   InstallState? _current;
+
+  /// [load] found a file that it could not read: a sign of an install that was
+  /// here before.
+  bool _unreadable = false;
   Future<Directory> Function()? _directoryProvider;
   Future<void> _writes = Future.value();
 
@@ -304,6 +310,7 @@ class InstallStateStore {
   /// repeated POST is harmless, whereas skipping an install is a lost
   /// attribution.
   Future<InstallState?> load({int? packageFirstInstallTs}) async {
+    _unreadable = false;
     try {
       final file = await _fileRef();
       if (!await file.exists()) return _current = null;
@@ -312,7 +319,10 @@ class InstallStateStore {
           decoded is Map<String, dynamic>
               ? InstallState.fromJson(decoded)
               : null;
-      if (state == null) return _current = null;
+      if (state == null) {
+        _unreadable = true;
+        return _current = null;
+      }
       if (packageFirstInstallTs != null &&
           state.packageFirstInstallTs != null &&
           state.packageFirstInstallTs != packageFirstInstallTs) {
@@ -323,14 +333,19 @@ class InstallStateStore {
       }
       return _current = state;
     } catch (_) {
+      _unreadable = true;
       return _current = null;
     }
   }
 
   /// Decide what this launch does and claim the attempt (`pending`) when it
-  /// should run. [now] is injectable for tests.
+  /// should run. [isNewIosInstall]: the phone shows that the app is new on it
+  /// (install_classifier.dart); with no saved registration either, the install
+  /// gets its `asa_owed` in this same write, so no crash can lose it. [now] is
+  /// injectable for tests.
   Future<InstallDecision> begin({
     int? packageFirstInstallTs,
+    bool isNewIosInstall = false,
     DateTime? now,
   }) async {
     final t = (now ?? DateTime.now()).toUtc();
@@ -343,6 +358,7 @@ class InstallStateStore {
         createdAt: t,
         attemptedAt: t,
         packageFirstInstallTs: packageFirstInstallTs,
+        asaOwed: isNewIosInstall && !_unreadable,
       );
       await _persist(fresh);
       return InstallDecision(InstallDecisionKind.start, fresh);
@@ -386,7 +402,6 @@ class InstallStateStore {
         packageFirstInstallTs: existing?.packageFirstInstallTs,
         referrerClaimed: existing?.referrerClaimed ?? false,
         referrerStatus: existing?.referrerStatus,
-        asaClaimed: existing?.asaClaimed ?? false,
         recoveredFrom: lostInstallId,
       ),
     );
@@ -414,13 +429,16 @@ class InstallStateStore {
     return InstallDecision(InstallDecisionKind.start, next);
   }
 
-  /// The server accepted the install.
+  /// The server accepted the install. [asaClaimed]: with its Apple Ads token.
+  /// [asaOpen]: without it, or it is not known, and the token was wanted; a new
+  /// install then still owes it.
   Future<InstallState?> markTracked({
     required String? installId,
     required bool referrerClaimed,
     String? referrerStatus,
     bool referrerSent = false,
-    bool asaOwed = false,
+    bool asaClaimed = false,
+    bool asaOpen = false,
     DateTime? now,
   }) async {
     final s = _current;
@@ -432,7 +450,8 @@ class InstallStateStore {
       referrerClaimed: referrerClaimed,
       referrerStatus: referrerStatus,
       referrerSent: referrerSent,
-      asaOwed: asaOwed,
+      asaClaimed: asaClaimed || s.asaClaimed,
+      asaOwed: s.asaOwed && asaOpen,
       clearLastError: true,
     );
     await _persist(next);
@@ -481,20 +500,12 @@ class InstallStateStore {
     return next;
   }
 
-  /// This try goes without the Apple Ads token it wanted. Written before the
-  /// request, whose answer may never come.
-  Future<InstallState?> markAsaOwed() async {
+  /// The server has the Apple Ads token of the registration
+  /// [installAttemptId], or no longer knows that install. Nothing changes when
+  /// another registration has taken its place since.
+  Future<InstallState?> markAsaClaimed(String installAttemptId) async {
     final s = _current;
-    if (s == null || s.asaOwed) return s;
-    final next = s.copyWith(asaOwed: true);
-    await _persist(next);
-    return next;
-  }
-
-  /// The server has the Apple Ads token, or no longer knows the install.
-  Future<InstallState?> markAsaClaimed() async {
-    final s = _current;
-    if (s == null) return null;
+    if (s == null || s.installAttemptId != installAttemptId) return s;
     final next = s.copyWith(asaClaimed: true, asaOwed: false);
     await _persist(next);
     return next;

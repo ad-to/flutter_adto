@@ -75,6 +75,8 @@ const AdtoConfig({
 
 Installs and link clicks carry the plain OS version (`17.5`, `14`) whatever `collect` names, when the phone gives one.
 
+To prevent the SDK from reading or sending the token even on the first launch, pass `collect` without `AdtoCollection.appleSearchAdsToken`. The dashboard switch takes effect once the SDK receives the setting. Before then, the SDK may send a token, which the server discards when the switch is off. By default only a new install sends the token; a phone that had the app before does so only when `collect` names it.
+
 `class AdtoAdvertisingId` is an id as the provider reads it: `id` (`String?`, `null` when limited) and `limited` (`bool`, default `false`: the user limited ad tracking). A limited id is never sent; the install carries `ad_tracking_limited: true` instead.
 
 `typedef AdvertisingIdProvider = Future<AdtoAdvertisingId?> Function();` reads the id; `null` when the platform has none.

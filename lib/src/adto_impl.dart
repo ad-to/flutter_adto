@@ -201,20 +201,25 @@ final class FlutterAdtoImpl implements FlutterAdto {
           _sdkConfig.config?.appleAdsToken ??
           true);
 
-  /// The Apple Ads token when it is wanted and ready in time, else null.
+  /// The Apple Ads token when it is ready in time, else null. Only for a try
+  /// or a launch that wants it ([_wantsAppleAdsToken]).
   ///
-  /// [late] is every read but the one a new install's first try makes. On the
-  /// iOS versions where a read resets the conversion values that the app or
-  /// another SDK has set by then, a late one needs an app that names the token
-  /// in AdtoConfig.collect.
-  Future<String?> _readAppleAdsToken(AdtoConfig config, {required bool late}) {
-    if (!_wantsAppleAdsToken(config) ||
-        (late &&
-            config.appleSearchAdsTokenSetting == null &&
-            attributionTokenResetsConversionValues(
-              debugOsVersion ?? Platform.operatingSystemVersion,
-            ))) {
-      return Future.value();
+  /// An app that names the token in AdtoConfig.collect gets it for every
+  /// install. By default it is only for [state]s with [InstallState.asaOwed]:
+  /// a phone that had the app before sends nothing. And on the iOS versions
+  /// where a read resets the conversion values that the app or another SDK has
+  /// set by then, only the first try of such an install reads it.
+  Future<String?> _readAppleAdsToken(AdtoConfig config, InstallState state) {
+    if (config.appleSearchAdsTokenSetting == null) {
+      final isFirstTry =
+          state.status == InstallStatus.pending && state.attempt == 1;
+      if (!state.asaOwed ||
+          (!isFirstTry &&
+              attributionTokenResetsConversionValues(
+                debugOsVersion ?? Platform.operatingSystemVersion,
+              ))) {
+        return Future.value();
+      }
     }
     return _guard(
       () => _identifierChannel.getAttributionToken(),
@@ -960,7 +965,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<dynamic> _api(
     String method,
     String path, {
-    Map<String, dynamic>? body,
+    Object? body,
     int expect = 200,
     int? orStatus,
     bool auth = true,
@@ -969,10 +974,12 @@ final class FlutterAdtoImpl implements FlutterAdto {
     required String failure,
   }) async {
     _ensureInitialized();
-    final raw = body == null ? '' : jsonEncode(body);
     final uri = Uri.parse('${_config!.effectiveBaseUrl}$path');
-    // Signed on each send, so a send again after a clock refusal is too.
+    // Signed on each send, so a send again after a clock refusal is too. A
+    // [body] that is a function is made anew for it.
     Future<http.Response> send() {
+      final json = body is Map<String, dynamic> Function() ? body() : body;
+      final raw = json == null ? '' : jsonEncode(json);
       final headers = <String, String>{
         if (auth) ..._authHeaders(raw, jsonBody: body != null),
         if (!auth && body != null) 'Content-Type': 'application/json',
@@ -1884,6 +1891,12 @@ final class FlutterAdtoImpl implements FlutterAdto {
 
       final decision = await _installState.begin(
         packageFirstInstallTs: packageFirstInstallTs,
+        isNewIosInstall:
+            _isIOS &&
+            isNewIosInstall(
+              executableCtimeTs: dates?.executableCtime,
+              libraryCtimeTs: dates?.libraryCtime,
+            ),
       );
       switch (decision.kind) {
         case InstallDecisionKind.alreadyTracked:
@@ -1957,9 +1970,11 @@ final class FlutterAdtoImpl implements FlutterAdto {
           referrerClaimed: outcome.referrer.isDefinitive && !referrerUnseen,
           referrerStatus: outcome.referrer.status,
           referrerSent: outcome.referrer.hasReferrer && !response.replayed,
-          // A replayed verdict is about an earlier try, so what that one
-          // lacked counts: nothing when an older version made it.
-          asaOwed: response.replayed ? state.asaOwed : outcome.asaMissing,
+          // A replayed verdict is about an earlier request, which may have
+          // had no token.
+          asaClaimed: outcome.asa.sent && !response.replayed,
+          asaOpen:
+              outcome.asa.wanted && (response.replayed || !outcome.asa.sent),
         );
 
         _log(
@@ -2201,24 +2216,13 @@ final class FlutterAdtoImpl implements FlutterAdto {
             ? Future.value((read: null, late: null))
             : (_clipboardRead ??= _readClipboardAdToUrl(generation));
     final adIdFuture = _readAdvertisingId(config);
-    // Client install classification (Branch STATE_* + keychain dates): an
-    // `update` is an existing user — the server never fingerprints it.
-    String? classify([AppInfo? appInfo]) => classifyInstallState(
-      isAndroid: Platform.isAndroid,
-      firstInstallTs: pkg?.firstInstallTime ?? appInfo?.installTimeMs,
-      lastUpdateTs: pkg?.lastUpdateTime ?? appInfo?.updateTimeMs,
-      keychainFirstInstallTs: dates?.keychainFirstInstall,
-      documentsCtimeTs: dates?.documentsCtime,
-      executableCtimeTs: dates?.executableCtime,
-      libraryCtimeTs: dates?.libraryCtime,
-    );
-    final asaFuture = _readAppleAdsToken(
-      config,
-      late:
-          state.attempt > 1 ||
-          state.recoveredFrom != null ||
-          classify() == 'update',
-    );
+    // Decided once for the try: a refresh of the settings meanwhile can take
+    // the token away (below), never ask for one that was not read.
+    final wantsAsa = _wantsAppleAdsToken(config);
+    final asaFuture =
+        wantsAsa
+            ? _readAppleAdsToken(config, state)
+            : Future<String?>.value(null);
 
     final appInfo = await appInfoFuture;
     final deviceId = await deviceIdFuture;
@@ -2240,13 +2244,32 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final referrer = referrerRead.result;
     _log('Install referrer: $referrer');
 
-    final installState = classify(appInfo);
+    // Client install classification (Branch STATE_* + keychain dates): an
+    // `update` is an existing user — the server never fingerprints it.
+    final installState = classifyInstallState(
+      isAndroid: Platform.isAndroid,
+      firstInstallTs: pkg?.firstInstallTime ?? appInfo?.installTimeMs,
+      lastUpdateTs: pkg?.lastUpdateTime ?? appInfo?.updateTimeMs,
+      keychainFirstInstallTs: dates?.keychainFirstInstall,
+      documentsCtimeTs: dates?.documentsCtime,
+      executableCtimeTs: dates?.executableCtime,
+      libraryCtimeTs: dates?.libraryCtime,
+    );
     final firstInstallTs =
         Platform.isAndroid
             ? (pkg?.firstInstallTime ?? appInfo?.installTimeMs)
             : (dates?.keychainFirstInstall ??
                 dates?.documentsCtime ??
                 appInfo?.installTimeMs);
+
+    // As the request that is built says: the last one built is the one the
+    // server answered.
+    var asa = (wanted: wantsAsa, sent: false);
+    String? asaToSend() {
+      final wanted = wantsAsa && _wantsAppleAdsToken(config);
+      asa = (wanted: wanted, sent: wanted && asaToken != null);
+      return wanted ? asaToken : null;
+    }
 
     AdtoAppInstallRequest buildRequest() => AdtoAppInstallRequest(
       appPlatform: _deviceService.getAppPlatform(),
@@ -2312,7 +2335,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       // A recovery is a reinstall from the server's point of view.
       installState: state.recoveredFrom != null ? 'reinstall' : installState,
       firstInstallTs: firstInstallTs,
-      asaToken: asaToken,
+      asaToken: asaToSend(),
       metadata: {
         'flutter_plugin_version': packageVersion,
         'dart_version': deviceInfo['dart_version'],
@@ -2337,9 +2360,6 @@ final class FlutterAdtoImpl implements FlutterAdto {
       },
     );
 
-    final asaMissing = asaToken == null && _wantsAppleAdsToken(config);
-    if (asaMissing) await _installState.markAsaOwed();
-
     _log('Logging app install automatically: ${buildRequest()}');
     final response = await _postInstallWithRetry(buildRequest, generation);
     _log('App install logged successfully: $response');
@@ -2351,7 +2371,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
       meta: metaReferrer,
-      asaMissing: asaMissing,
+      asa: asa,
     );
   }
 
@@ -2370,7 +2390,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         final json = await _api(
           'POST',
           '/api/v1/app-installs',
-          body: request().toJson(),
+          body: () => request().toJson(),
           failure: 'Failed to log app install',
           stillWanted: () => _canSend(generation),
           timeout: _installPostTimeout,
@@ -2412,8 +2432,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// to upgrade; callers stop retrying), rethrows other failures.
   Future<AdtoAppInstallResponse?> _claim(
     String installId,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    bool Function()? stillOpen,
+  }) async {
     final generation = _consentGeneration;
     try {
       final json = await _api(
@@ -2421,7 +2442,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
         '/api/v1/app-installs/${Uri.encodeComponent(installId)}/claim',
         body: body,
         failure: 'Failed to claim install signal',
-        stillWanted: () => _canSend(generation),
+        stillWanted:
+            () => _canSend(generation) && (stillOpen == null || stillOpen()),
         timeout: _installPostTimeout,
       );
       final verdict = AdtoAppInstallResponse.fromJson(
@@ -2624,23 +2646,21 @@ final class FlutterAdtoImpl implements FlutterAdto {
         }
       }
 
-      // An app that names the token claims it until the server has it. When
-      // it is on by default, only for an install that was registered without
-      // the one it wanted: the installs from before that default stay as
-      // they are.
-      final asaOpen =
-          config.appleSearchAdsTokenSetting == null
-              ? state.asaOwed
-              : !state.asaClaimed;
-      if (asaOpen && _wantsAppleAdsToken(config)) {
-        final token = await _readAppleAdsToken(config, late: true);
-        if (token != null && _canSend(generation)) {
+      // An app that names the token claims it until the server has it. By
+      // default only a new install that still owes it does (_readAppleAdsToken).
+      if (!state.asaClaimed && _wantsAppleAdsToken(config)) {
+        final token = await _readAppleAdsToken(config, state);
+        // The switch may be off by now, or the install another one.
+        bool stillOpen() =>
+            _wantsAppleAdsToken(config) &&
+            _installState.current?.installAttemptId == state.installAttemptId;
+        if (token != null && _canSend(generation) && stillOpen()) {
           try {
             await _claim(installId, {
               'claim_source': 'late_referrer',
               'asa_token': token,
-            });
-            await _installState.markAsaClaimed();
+            }, stillOpen: stillOpen);
+            await _installState.markAsaClaimed(state.installAttemptId);
           } catch (e) {
             _log('AdServices token claim failed, will retry next launch: $e');
           }
@@ -3358,7 +3378,7 @@ class _InstallOutcome {
     this.lateClipboard,
     this.clipboard,
     this.meta,
-    this.asaMissing = false,
+    this.asa = (wanted: false, sent: false),
   });
 
   final AdtoAppInstallResponse response;
@@ -3373,8 +3393,8 @@ class _InstallOutcome {
   /// Meta's on-device referrer as it rode on the registration.
   final MetaReferrer? meta;
 
-  /// The Apple Ads token was wanted and did not go along.
-  final bool asaMissing;
+  /// The Apple Ads token in the request that was answered.
+  final ({bool wanted, bool sent}) asa;
 }
 
 /// A link read from the pasteboard, with the pasteboard's change

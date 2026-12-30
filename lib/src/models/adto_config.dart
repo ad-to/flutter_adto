@@ -65,8 +65,9 @@ class AdtoConfig {
   /// dashboard (else the token on, the pasteboard read on iOS only and the OEM
   /// referrers on), and the advertising id only when [advertisingIdProvider]
   /// is given. A set is exact: what it leaves out is never collected, whatever
-  /// the dashboard says. See [AdtoCollection] for what each value sends
-  /// and the store disclosures it triggers.
+  /// the dashboard says, also on the first launch, when the SDK may not have
+  /// the dashboard's settings yet. See [AdtoCollection] for what each value
+  /// sends and the store disclosures it triggers.
   ///
   /// On iOS 16+ the pasteboard read shows the system "Allow paste from …?"
   /// alert, but only when the pasteboard holds a URL (a silent check runs

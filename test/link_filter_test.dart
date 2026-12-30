@@ -193,9 +193,14 @@ void main() {
       ('Version 16.7.10 (Build 20H350)', false),
       ('Version 15.7.1 (Build 19H117)', false),
       ('Version 17.1 (Build 21B74)', false),
-      ('16', false),
-      ('', false),
-      ('unknown', false),
+      ('17', false),
+      // What cannot be read counts as one of them.
+      ('16', true),
+      ('', true),
+      ('unknown', true),
+      ('16.x', true),
+      ('17.x', true),
+      ('iOS 17.1', true),
     ]) {
       expect(
         attributionTokenResetsConversionValues(version),

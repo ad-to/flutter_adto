@@ -19,8 +19,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
     tracking, for analytics and developer advertising). The SDK's privacy manifest now
     declares it.
-  - Installs registered before this version send no token after the update. When the token was not
-    ready at the first launch, a later launch sends it.
+  - **On the first launch:** to prevent the SDK from reading or sending the token even then, pass
+    `collect` without `AdtoCollection.appleSearchAdsToken`. The dashboard switch takes effect once the SDK
+    receives the setting. Before then, the SDK may send a token, which the server discards when the
+    switch is off.
+  - By default only a new install sends the token. A phone that had the app before sends none, also
+    when an update brings the SDK or this version. When a new install's token was not ready at the
+    first launch, a later launch sends it.
   - On iOS 16.1 to 16.5 reading the token resets SKAdNetwork conversion values set before it. There
     only the first try of a new install reads it, unless `collect` names it.
 

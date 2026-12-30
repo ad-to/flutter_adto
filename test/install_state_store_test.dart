@@ -240,7 +240,7 @@ void main() {
       expect(s.referrerLaunches, 2);
       expect(s.referrerClaimed, isFalse);
       await store.markReferrerClaimed('ok');
-      await store.markAsaClaimed();
+      await store.markAsaClaimed(s.installAttemptId);
       await restart();
       s = (await store.begin()).state!;
       expect(s.referrerClaimed, isTrue);
@@ -249,36 +249,71 @@ void main() {
     },
   );
 
-  test(
-    'asa_owed survives a restart, is false in a file without it, and ends '
-    'with the claim, a registration that had the token and a recovery',
-    () async {
-      Future<bool> owed() async {
-        await restart();
-        return (await store.load())!.asaOwed;
-      }
+  group('asa_owed', () {
+    Future<bool> owed() async {
+      await restart();
+      return (await store.load())!.asaOwed;
+    }
 
+    Future<void> tracked({bool claimed = false, bool open = false}) =>
+        store.markTracked(
+          installId: 'i',
+          referrerClaimed: true,
+          asaClaimed: claimed,
+          asaOpen: open,
+        );
+
+    test('is made only by the first try of a new install', () async {
       await store.begin();
       expect(await owed(), isFalse);
-      await store.markAsaOwed();
+      await store.markFailed('timeout');
+      // Not by a later try, whatever the phone says then.
+      await store.begin(isNewIosInstall: true);
+      expect(await owed(), isFalse);
+      await tracked(open: true);
+      expect(await owed(), isFalse);
+    });
+
+    test('outlives tries and launches, and ends with the token', () async {
+      await store.begin(isNewIosInstall: true);
       expect(await owed(), isTrue);
       await store.markFailed('timeout');
       expect(await owed(), isTrue);
-      await store.markTracked(installId: 'i', referrerClaimed: true);
-      expect(await owed(), isFalse);
-      await store.markTracked(
-        installId: 'i',
-        referrerClaimed: true,
-        asaOwed: true,
-      );
+      final state = (await store.begin()).state!;
+      expect(state.attempt, 2);
       expect(await owed(), isTrue);
-      await store.markAsaClaimed();
+      await tracked(open: true);
+      expect(await owed(), isTrue);
+      // An answer about another registration says nothing about this one.
+      await store.markAsaClaimed('another');
+      expect(await owed(), isTrue);
+      expect(store.current!.asaClaimed, isFalse);
+      await store.markAsaClaimed(state.installAttemptId);
       expect(await owed(), isFalse);
-      await store.markAsaOwed();
+      expect(store.current!.asaClaimed, isTrue);
+    });
+
+    test('ends with a registration that had the token or did not want '
+        'one', () async {
+      for (final claimed in [true, false]) {
+        await store.resetForTest(directoryProvider: () async => tempDir);
+        await store.begin(isNewIosInstall: true);
+        await tracked(claimed: claimed);
+        expect(await owed(), isFalse);
+        expect(store.current!.asaClaimed, claimed);
+      }
+    });
+
+    test('and with a recovery, like asa_claimed', () async {
+      await store.begin(isNewIosInstall: true);
+      await tracked(claimed: true, open: true);
       await store.beginRecovery('i');
       expect(await owed(), isFalse);
-    },
-  );
+      expect(store.current!.asaClaimed, isFalse);
+      await store.begin(isNewIosInstall: true);
+      expect(await owed(), isFalse);
+    });
+  });
 
   test('referrer_sent survives a restart, is false in a file without it, and '
       'starts over with a recovery and a reinstall', () async {
@@ -331,7 +366,7 @@ void main() {
       await store.markTracked(installId: 'i', referrerClaimed: false);
       await Future.wait([
         store.markReferrerSent(),
-        store.markAsaClaimed(),
+        store.markAsaClaimed(store.current!.installAttemptId),
         store.markReferrerClaimed('ok'),
       ]);
       await restart();

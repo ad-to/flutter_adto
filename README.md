@@ -323,8 +323,11 @@ The SDK sends:
 - **The Apple Ads token (iPhone):** AdTo asks Apple with it which of your Apple Ads campaigns
   brought the install. It is on by default and shows no prompt. To turn it off, use the
   **Apple Ads** switch in Dashboard → Apps → your app → Integrations, or pass a `collect` set
-  without `AdtoCollection.appleSearchAdsToken`. While it is on, include **Advertising Data** in your
-  App Store privacy answers.
+  without `AdtoCollection.appleSearchAdsToken`. To prevent the SDK from reading or sending the
+  token even on the first launch, pass that `collect` set: the dashboard switch takes effect once
+  the SDK receives the setting. Before then, the SDK may send a token, which the server discards
+  when the switch is off. By default only new installs send it. While it is on, include
+  **Advertising Data** in your App Store privacy answers.
 - **What you send:** the data you pass to `identify` and the track calls.
 
 It **never** reads the advertising id (IDFA or GAID), so you don't need the App Tracking

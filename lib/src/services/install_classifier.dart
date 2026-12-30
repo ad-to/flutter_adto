@@ -48,3 +48,15 @@ String? classifyInstallState({
   if (documentsCtimeTs != null || libraryCtimeTs != null) return 'install';
   return null;
 }
+
+/// Whether the iOS app itself is new on this phone, for what only a new
+/// install may do by default.
+///
+/// Stricter than [classifyInstallState]: true only when the phone shows it.
+/// The build must not be newer than the app's folders by more than the
+/// buffer, and a missing date is no evidence. A reinstall is new too, but not
+/// an update that came after one.
+bool isNewIosInstall({int? executableCtimeTs, int? libraryCtimeTs}) =>
+    executableCtimeTs != null &&
+    libraryCtimeTs != null &&
+    executableCtimeTs - libraryCtimeTs <= installUpdateBuffer.inMilliseconds;
