@@ -12,9 +12,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **The Apple Ads token is now on by default on iPhone**, so the dashboard shows which Apple Ads
   campaign brought an install without a change in your code. The user sees no prompt, and the
   advertising id is still never read. Android has no such token.
-  - **To turn it off:** use the Apple Ads switch in the dashboard (Apps → your app), or pass a
-    `collect` set without `AdtoCollection.appleSearchAdsToken`. A `collect` set is exact, as
-    before: it wins over the switch, so an app that already passes one sees no change.
+  - **To turn it off:** use the Apple Ads switch in the dashboard (Apps → your app →
+    Integrations), or pass a `collect` set without `AdtoCollection.appleSearchAdsToken`. A
+    `collect` set is exact, as before: it wins over the switch, so an app that already passes
+    one sees no change.
   - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
     tracking, for analytics and developer advertising). The SDK's privacy manifest now
     declares it.
