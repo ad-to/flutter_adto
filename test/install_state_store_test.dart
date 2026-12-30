@@ -304,6 +304,16 @@ void main() {
       }
     });
 
+    test('is not made when it cannot be saved', () async {
+      await Directory(
+        '${tempDir.path}/${InstallStateStore.fileName}.tmp',
+      ).create();
+      final d = await store.begin(isNewIosInstall: true);
+      expect(d.kind, InstallDecisionKind.start);
+      expect(d.state!.asaOwed, isFalse);
+      expect(store.current!.asaOwed, isFalse);
+    });
+
     test('and with a recovery, like asa_claimed', () async {
       await store.begin(isNewIosInstall: true);
       await tracked(claimed: true, open: true);
@@ -344,6 +354,38 @@ void main() {
   });
 
   // A cut file reads as "no sentinel", and the install registers again.
+  test('a try that could not be saved goes on in this process', () async {
+    final blocked =
+        await Directory(
+          '${tempDir.path}/${InstallStateStore.fileName}.tmp',
+        ).create();
+    final first = await store.begin(packageFirstInstallTs: 1000);
+    await store.markFailed('timeout');
+    final second = await store.begin(packageFirstInstallTs: 1000);
+    expect(second.kind, InstallDecisionKind.start);
+    expect(second.state!.installAttemptId, first.state!.installAttemptId);
+    expect(second.state!.attempt, 2);
+    expect(second.state!.lastError, 'timeout');
+    await blocked.delete();
+    await store.markTracked(installId: 'inst-1', referrerClaimed: true);
+    await restart();
+    final later = await store.begin(packageFirstInstallTs: 1000);
+    expect(later.kind, InstallDecisionKind.alreadyTracked);
+  });
+
+  test('a saved try gives way to what another isolate saved since', () async {
+    await store.begin();
+    await store.markFailed('timeout');
+    final file = File('${tempDir.path}/${InstallStateStore.fileName}');
+    final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    await file.writeAsString(
+      jsonEncode({...json, 'status': 'tracked', 'install_id': 'inst-1'}),
+    );
+    final d = await store.begin();
+    expect(d.kind, InstallDecisionKind.alreadyTracked);
+    expect(d.state!.installId, 'inst-1');
+  });
+
   test('a kill during a write leaves the previous sentinel whole', () async {
     await store.begin();
     await store.markTracked(installId: 'inst-1', referrerClaimed: false);

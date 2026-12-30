@@ -354,6 +354,10 @@ void main() {
         'no date of the build',
         () => h.installDates = dates()..remove('executableCtime'),
       ),
+      (
+        'a Documents folder from long before the build',
+        () => h.installDates = dates()..['documentsCtime'] = made - 90 * day,
+      ),
     ];
     for (final (name, arrange) in cases) {
       test('$name: no token by default, now or later', () async {
@@ -537,6 +541,120 @@ void main() {
       release.complete();
       await h.settle();
       expect(savedInstall()['asa_claimed'], isFalse);
+    });
+
+    test(
+      'and a token that was read for it is not claimed for the new one',
+      () async {
+        saved('tracked');
+        final first = h.attributionTokenHold = Completer<void>();
+        await FlutterAdto().initialize(named);
+        await h.until(() => h.attributionTokenReads == 1);
+        // The new registration has no token of its own, so it still wants one.
+        h.attributionToken = null;
+        h.attributionTokenHold = null;
+        await lose();
+        h.attributionToken = token;
+        first.complete();
+        await h.settle();
+        expect(claims(), isEmpty);
+        expect(savedInstall()['asa_claimed'], isFalse);
+      },
+    );
+
+    test('without the date of Documents the other two decide', () async {
+      h.installDates = dates()..remove('documentsCtime');
+      await launch();
+      expect(installs().single['asa_token'], token);
+    });
+  });
+
+  group('when the start of the first try cannot be saved', () {
+    late Directory blocked;
+    setUp(() async {
+      FlutterAdtoImpl.debugOsVersion = 'Version 16.5 (Build 20F66)';
+      blocked =
+          await Directory(
+            '${file(InstallStateStore.fileName).path}.tmp',
+          ).create();
+    });
+
+    test('that try does not read the token, and still registers', () async {
+      await launch();
+      expect(installs(), hasLength(1));
+      expect(installs().single.containsKey('asa_token'), isFalse);
+      expect(h.attributionTokenReads, 0);
+      // Nothing was read, so the launch after it is the first to do so.
+      await blocked.delete();
+      await h.relaunch();
+      await launch();
+      expect(installs().single['asa_token'], token);
+      expect(h.attributionTokenReads, 1);
+    });
+
+    test(
+      'a retry in the same process is the next try of the same install',
+      () async {
+        FlutterAdtoImpl.installRetryWaits = [const Duration(milliseconds: 60)];
+        var posts = 0;
+        h.answer =
+            (r) async =>
+                r.url.path == '/api/v1/app-installs' && ++posts <= 2
+                    ? http.Response('{}', 503, headers: server)
+                    : null;
+        await launch();
+        await h.until(() => installs().length == 3);
+        expect(installs().map((b) => b['attempt']), [1, 1, 2]);
+        expect({
+          for (final b in installs()) b['install_attempt_id'],
+        }, hasLength(1));
+        expect(h.attributionTokenReads, 0);
+      },
+    );
+
+    test('a collect set that names it reads it as before', () async {
+      await launch(named);
+      expect(installs().single['asa_token'], token);
+    });
+  });
+
+  group('an answer from something in between', () {
+    test('without an install id is no registration', () async {
+      h.answer =
+          (r) async =>
+              r.url.path == '/api/v1/app-installs'
+                  ? http.Response('{"ok":true}', 200)
+                  : null;
+      await launch();
+      await h.until(() => savedInstall()['status'] == 'failed');
+      expect(savedInstall()['last_error'], 'connection');
+      expect(savedInstall()['asa_claimed'], isFalse);
+      expect(savedInstall()['asa_owed'], isTrue);
+      h.answer = null;
+      await h.relaunch();
+      await launch();
+      expect(installs().single['asa_token'], token);
+      expect(savedInstall()['asa_claimed'], isTrue);
+    });
+
+    test('a 404 settles a late token only when the server sent it', () async {
+      saved('tracked', {'asa_owed': true});
+      var headers = const <String, String>{};
+      h.answer =
+          (r) async =>
+              r.url.path.endsWith('/claim')
+                  ? http.Response('not here', 404, headers: headers)
+                  : null;
+      await launch();
+      expect(claims(), hasLength(1));
+      expect(savedInstall()['asa_owed'], isTrue);
+      expect(savedInstall()['asa_claimed'], isFalse);
+      headers = server;
+      await h.relaunch();
+      await launch();
+      await claimed();
+      expect(claims(), hasLength(1));
+      expect(savedInstall().containsKey('asa_owed'), isFalse);
     });
   });
 

@@ -37,6 +37,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
+  install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
+  store referrer or Apple Ads token. Both are now tried again.
 - **A Wi-Fi sign-in page could take or discard events.** An answer that is not AdTo's (it has no
   `x-request-id`) counted as sent when it was a 2xx, and dropped the batch when it was a 4xx. The
   events now stay queued for the next send. A refusal by AdTo still drops them.

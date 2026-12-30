@@ -1894,6 +1894,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         isNewIosInstall:
             _isIOS &&
             isNewIosInstall(
+              documentsCtimeTs: dates?.documentsCtime,
               executableCtimeTs: dates?.executableCtime,
               libraryCtimeTs: dates?.libraryCtime,
             ),
@@ -2395,7 +2396,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
           stillWanted: () => _canSend(generation),
           timeout: _installPostTimeout,
         );
-        return AdtoAppInstallResponse.fromJson(json as Map<String, dynamic>);
+        final result = AdtoAppInstallResponse.fromJson(
+          json as Map<String, dynamic>,
+        );
+        // The server always names the install. Another answer is from something
+        // in between, like a page that is not JSON.
+        if (result.installId?.trim().isNotEmpty != true) {
+          throw AdtoError.networkError(
+            'Network error: the answer names no install',
+          );
+        }
+        return result;
       } on AdtoError catch (e) {
         last = e;
         final decision = installRetryDecision(e.statusCode);
@@ -2428,8 +2439,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// arrived after the registration. The server upgrades the stored
   /// verdict when the signal names a click (or synthesizes one from a
   /// self-describing referrer); an `upgraded` verdict is re-emitted on
-  /// [onAppInstalled]. Returns null on 404 (unknown install — nothing left
-  /// to upgrade; callers stop retrying), rethrows other failures.
+  /// [onAppInstalled]. Returns null on the server's 404 (unknown install —
+  /// nothing left to upgrade; callers stop retrying), rethrows other failures,
+  /// also a 404 without the server's request id: something in between sent it.
   Future<AdtoAppInstallResponse?> _claim(
     String installId,
     Map<String, dynamic> body, {
@@ -2457,7 +2469,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       }
       return verdict;
     } on AdtoError catch (e) {
-      if (e.statusCode == 404) return null;
+      if (e.statusCode == 404 && e.requestId?.isNotEmpty == true) return null;
       rethrow;
     }
   }

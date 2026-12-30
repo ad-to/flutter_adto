@@ -272,8 +272,11 @@ class InstallStateStore {
   /// [load] found a file that it could not read: a sign of an install that was
   /// here before.
   bool _unreadable = false;
+
+  /// The last write failed, so the file is older than [current].
+  bool _unsaved = false;
   Future<Directory> Function()? _directoryProvider;
-  Future<void> _writes = Future.value();
+  Future<Object?> _writes = Future.value();
 
   /// The in-memory copy after [load] / [begin] (null until then).
   InstallState? get current => _current;
@@ -287,6 +290,7 @@ class InstallStateStore {
     _writes = Future.value();
     _file = null;
     _current = null;
+    _unsaved = false;
     _directoryProvider = directoryProvider;
     if (directoryProvider != null && !keepFile) {
       final f = File('${(await directoryProvider()).path}/$fileName');
@@ -311,6 +315,7 @@ class InstallStateStore {
   /// attribution.
   Future<InstallState?> load({int? packageFirstInstallTs}) async {
     _unreadable = false;
+    _unsaved = false;
     try {
       final file = await _fileRef();
       if (!await file.exists()) return _current = null;
@@ -341,17 +346,27 @@ class InstallStateStore {
   /// Decide what this launch does and claim the attempt (`pending`) when it
   /// should run. [isNewIosInstall]: the phone shows that the app is new on it
   /// (install_classifier.dart); with no saved registration either, the install
-  /// gets its `asa_owed` in this same write, so no crash can lose it. [now] is
-  /// injectable for tests.
+  /// gets its `asa_owed` in this same write, so no crash can lose it, and none
+  /// when that write fails. [now] is injectable for tests.
   Future<InstallDecision> begin({
     int? packageFirstInstallTs,
     bool isNewIosInstall = false,
     DateTime? now,
   }) async {
     final t = (now ?? DateTime.now()).toUtc();
-    final existing = await load(packageFirstInstallTs: packageFirstInstallTs);
+    // What this process could not save counts more than the older file. What it
+    // did save may have changed there since: another isolate writes it too.
+    final last = _current;
+    final existing =
+        _unsaved &&
+                last != null &&
+                (packageFirstInstallTs == null ||
+                    last.packageFirstInstallTs == null ||
+                    last.packageFirstInstallTs == packageFirstInstallTs)
+            ? last
+            : await load(packageFirstInstallTs: packageFirstInstallTs);
     if (existing == null) {
-      final fresh = InstallState(
+      var fresh = InstallState(
         status: InstallStatus.pending,
         installAttemptId: uuidV4(),
         attempt: 1,
@@ -360,7 +375,12 @@ class InstallStateStore {
         packageFirstInstallTs: packageFirstInstallTs,
         asaOwed: isNewIosInstall && !_unreadable,
       );
-      await _persist(fresh);
+      // The next launch must know of this try before it reads the token by
+      // default: on some iOS versions only the first one may (adto_impl.dart).
+      if (!await _persist(fresh) && fresh.asaOwed) {
+        fresh = fresh.copyWith(asaOwed: false);
+        _current = fresh;
+      }
       return InstallDecision(InstallDecisionKind.start, fresh);
     }
     switch (existing.status) {
@@ -511,15 +531,20 @@ class InstallStateStore {
     return next;
   }
 
-  /// Writes run one at a time, in the order asked for.
-  Future<void> _persist(InstallState state) {
+  /// Writes run one at a time, in the order asked for. Best effort: whether it
+  /// was saved, and the in-memory state drives this process either way.
+  Future<bool> _persist(InstallState state) {
     _current = state;
-    return _writes = _writes.then((_) async {
+    final result = _writes.then((_) async {
       try {
         await writeAtomically(await _fileRef(), jsonEncode(state.toJson()));
+        _unsaved = false;
       } catch (_) {
-        // Best effort: the in-memory state still drives this process.
+        _unsaved = true;
       }
+      return !_unsaved;
     });
+    _writes = result;
+    return result;
   }
 }

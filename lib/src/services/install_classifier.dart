@@ -54,9 +54,18 @@ String? classifyInstallState({
 ///
 /// Stricter than [classifyInstallState]: true only when the phone shows it.
 /// The build must not be newer than the app's folders by more than the
-/// buffer, and a missing date is no evidence. A reinstall is new too, but not
+/// buffer, and a missing date of the build or Library is no evidence. Documents
+/// can be the older of the two folders, as on a phone that was restored from a
+/// backup; without its date the others decide. A reinstall is new too, but not
 /// an update that came after one.
-bool isNewIosInstall({int? executableCtimeTs, int? libraryCtimeTs}) =>
+bool isNewIosInstall({
+  int? executableCtimeTs,
+  int? libraryCtimeTs,
+  int? documentsCtimeTs,
+}) =>
     executableCtimeTs != null &&
     libraryCtimeTs != null &&
-    executableCtimeTs - libraryCtimeTs <= installUpdateBuffer.inMilliseconds;
+    executableCtimeTs - libraryCtimeTs <= installUpdateBuffer.inMilliseconds &&
+    (documentsCtimeTs == null ||
+        executableCtimeTs - documentsCtimeTs <=
+            installUpdateBuffer.inMilliseconds);
