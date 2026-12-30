@@ -3,7 +3,8 @@
 <plist version="1.0">
 <dict>
 	<!-- These entries cover the device tier (AdtoCollection.deviceTier,
-	     on by default) and the post-install event tier (identify/track*).
+	     on by default), the Apple Ads token (on by default) and the
+	     post-install event tier (identify/track*).
 	     NSPrivacyTracking is false: the SDK reads no advertising
 	     identifier (no AdSupport, no ATT prompt; that is the separate
 	     advertising-id package) and sends nothing to tracking domains.
@@ -36,6 +37,24 @@
 			<key>NSPrivacyCollectedDataTypePurposes</key>
 			<array>
 				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
+		<!-- The Apple Ads token (AdServices): with it AdTo asks Apple which
+		     ad of the app's own Apple Ads campaigns brought the install.
+		     It is kept with the install, which has the device id, so it is
+		     linked. Apple answers from its own records and no third-party
+		     data is joined, so it is not tracking. -->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeAdvertisingData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+				<string>NSPrivacyCollectedDataTypePurposeDeveloperAdvertising</string>
 			</array>
 		</dict>
 		<!-- Event tier: the app's own user id (identify), purchase values

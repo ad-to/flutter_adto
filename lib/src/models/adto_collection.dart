@@ -2,10 +2,11 @@
 ///
 /// Pass a set as `AdtoConfig.collect` to say exactly what this build
 /// collects: a value left out is never collected, whatever the dashboard
-/// says. Leave `collect` null for the defaults: [deviceTier] on, [pasteboard]
-/// and [oemReferrers] as set on the dashboard's Apps page (else the pasteboard
-/// read on iOS only, the OEM referrers on), [appleSearchAdsToken] off, and
-/// [adId] only when an `advertisingIdProvider` is given.
+/// says. Leave `collect` null for the defaults: [deviceTier] on,
+/// [appleSearchAdsToken], [pasteboard] and [oemReferrers] as set on the
+/// dashboard's Apps page (else the token on, the pasteboard read on iOS only,
+/// the OEM referrers on), and [adId] only when an `advertisingIdProvider` is
+/// given.
 ///
 /// Each value names the store disclosures it triggers; the full table is on
 /// https://docs.adto.app/sdk/device-data-and-privacy/.
@@ -26,9 +27,17 @@ enum AdtoCollection {
   /// Data safety type of its own: the store's referrer for this install.
   oemReferrers,
 
-  /// The Apple Search Ads attribution token (AdServices, iOS 14.3+). No
-  /// IDFA, no prompt. Apple: Advertising Data, used for app functionality /
-  /// developer advertising.
+  /// The Apple Ads attribution token (AdServices, iOS 14.3+), which tells
+  /// which Apple Ads campaign brought the install. On by default on iPhone,
+  /// off with the dashboard's Apple Ads switch or a `collect` set without it.
+  /// The switch takes effect once the SDK receives the setting; before then a
+  /// token may be sent, which the server discards when the switch is off. To
+  /// prevent it even on the first launch, pass a `collect` set without this.
+  /// By default only a new install sends it; a phone that had the app before
+  /// does so only when `collect` names it.
+  /// No IDFA, no prompt. Apple: Advertising Data, linked to the user, used
+  /// for analytics and developer advertising, not for tracking. Android has
+  /// no such token.
   appleSearchAdsToken,
 
   /// The advertising identifier (IDFA after the ATT prompt, GAID), read by

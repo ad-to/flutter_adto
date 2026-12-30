@@ -8,6 +8,7 @@ class AdtoSdkConfig {
     required this.appId,
     this.fbAppId,
     this.oemStoreReferrers = true,
+    this.appleAdsToken = true,
     this.readClipboardOnInstall,
     this.iosTapToStore = false,
     this.iosAppScheme,
@@ -27,6 +28,10 @@ class AdtoSdkConfig {
 
   /// Whether to read the Huawei, Samsung, Xiaomi and vivo store referrers.
   final bool oemStoreReferrers;
+
+  /// Whether to read the Apple Ads attribution token (iOS): the dashboard's
+  /// Apple Ads switch. True when the server does not say.
+  final bool appleAdsToken;
 
   /// The first-launch pasteboard read; null leaves it to the platform
   /// default (iOS on, Android off).
@@ -53,6 +58,7 @@ class AdtoSdkConfig {
     appId: json['app_id'] as String? ?? '',
     fbAppId: json['fb_app_id'] as String?,
     oemStoreReferrers: json['oem_store_referrers'] as bool? ?? true,
+    appleAdsToken: json['apple_ads_token'] as bool? ?? true,
     readClipboardOnInstall: json['read_clipboard_on_install'] as bool?,
     iosTapToStore: json['ios_tap_to_store'] as bool? ?? false,
     iosAppScheme: json['ios_app_scheme'] as String?,
@@ -75,6 +81,7 @@ class AdtoSdkConfig {
     'app_id': appId,
     'fb_app_id': fbAppId,
     'oem_store_referrers': oemStoreReferrers,
+    'apple_ads_token': appleAdsToken,
     'read_clipboard_on_install': readClipboardOnInstall,
     'ios_tap_to_store': iosTapToStore,
     'ios_app_scheme': iosAppScheme,

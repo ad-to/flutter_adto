@@ -240,7 +240,7 @@ void main() {
       expect(s.referrerLaunches, 2);
       expect(s.referrerClaimed, isFalse);
       await store.markReferrerClaimed('ok');
-      await store.markAsaClaimed();
+      await store.markAsaClaimed(s.installAttemptId);
       await restart();
       s = (await store.begin()).state!;
       expect(s.referrerClaimed, isTrue);
@@ -248,6 +248,82 @@ void main() {
       expect(s.asaClaimed, isTrue);
     },
   );
+
+  group('asa_owed', () {
+    Future<bool> owed() async {
+      await restart();
+      return (await store.load())!.asaOwed;
+    }
+
+    Future<void> tracked({bool claimed = false, bool open = false}) =>
+        store.markTracked(
+          installId: 'i',
+          referrerClaimed: true,
+          asaClaimed: claimed,
+          asaOpen: open,
+        );
+
+    test('is made only by the first try of a new install', () async {
+      await store.begin();
+      expect(await owed(), isFalse);
+      await store.markFailed('timeout');
+      // Not by a later try, whatever the phone says then.
+      await store.begin(isNewIosInstall: true);
+      expect(await owed(), isFalse);
+      await tracked(open: true);
+      expect(await owed(), isFalse);
+    });
+
+    test('outlives tries and launches, and ends with the token', () async {
+      await store.begin(isNewIosInstall: true);
+      expect(await owed(), isTrue);
+      await store.markFailed('timeout');
+      expect(await owed(), isTrue);
+      final state = (await store.begin()).state!;
+      expect(state.attempt, 2);
+      expect(await owed(), isTrue);
+      await tracked(open: true);
+      expect(await owed(), isTrue);
+      // An answer about another registration says nothing about this one.
+      await store.markAsaClaimed('another');
+      expect(await owed(), isTrue);
+      expect(store.current!.asaClaimed, isFalse);
+      await store.markAsaClaimed(state.installAttemptId);
+      expect(await owed(), isFalse);
+      expect(store.current!.asaClaimed, isTrue);
+    });
+
+    test('ends with a registration that had the token or did not want '
+        'one', () async {
+      for (final claimed in [true, false]) {
+        await store.resetForTest(directoryProvider: () async => tempDir);
+        await store.begin(isNewIosInstall: true);
+        await tracked(claimed: claimed);
+        expect(await owed(), isFalse);
+        expect(store.current!.asaClaimed, claimed);
+      }
+    });
+
+    test('is not made when it cannot be saved', () async {
+      await Directory(
+        '${tempDir.path}/${InstallStateStore.fileName}.tmp',
+      ).create();
+      final d = await store.begin(isNewIosInstall: true);
+      expect(d.kind, InstallDecisionKind.start);
+      expect(d.state!.asaOwed, isFalse);
+      expect(store.current!.asaOwed, isFalse);
+    });
+
+    test('and with a recovery, like asa_claimed', () async {
+      await store.begin(isNewIosInstall: true);
+      await tracked(claimed: true, open: true);
+      await store.beginRecovery('i');
+      expect(await owed(), isFalse);
+      expect(store.current!.asaClaimed, isFalse);
+      await store.begin(isNewIosInstall: true);
+      expect(await owed(), isFalse);
+    });
+  });
 
   test('referrer_sent survives a restart, is false in a file without it, and '
       'starts over with a recovery and a reinstall', () async {
@@ -278,6 +354,38 @@ void main() {
   });
 
   // A cut file reads as "no sentinel", and the install registers again.
+  test('a try that could not be saved goes on in this process', () async {
+    final blocked =
+        await Directory(
+          '${tempDir.path}/${InstallStateStore.fileName}.tmp',
+        ).create();
+    final first = await store.begin(packageFirstInstallTs: 1000);
+    await store.markFailed('timeout');
+    final second = await store.begin(packageFirstInstallTs: 1000);
+    expect(second.kind, InstallDecisionKind.start);
+    expect(second.state!.installAttemptId, first.state!.installAttemptId);
+    expect(second.state!.attempt, 2);
+    expect(second.state!.lastError, 'timeout');
+    await blocked.delete();
+    await store.markTracked(installId: 'inst-1', referrerClaimed: true);
+    await restart();
+    final later = await store.begin(packageFirstInstallTs: 1000);
+    expect(later.kind, InstallDecisionKind.alreadyTracked);
+  });
+
+  test('a saved try gives way to what another isolate saved since', () async {
+    await store.begin();
+    await store.markFailed('timeout');
+    final file = File('${tempDir.path}/${InstallStateStore.fileName}');
+    final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    await file.writeAsString(
+      jsonEncode({...json, 'status': 'tracked', 'install_id': 'inst-1'}),
+    );
+    final d = await store.begin();
+    expect(d.kind, InstallDecisionKind.alreadyTracked);
+    expect(d.state!.installId, 'inst-1');
+  });
+
   test('a kill during a write leaves the previous sentinel whole', () async {
     await store.begin();
     await store.markTracked(installId: 'inst-1', referrerClaimed: false);
@@ -300,7 +408,7 @@ void main() {
       await store.markTracked(installId: 'i', referrerClaimed: false);
       await Future.wait([
         store.markReferrerSent(),
-        store.markAsaClaimed(),
+        store.markAsaClaimed(store.current!.installAttemptId),
         store.markReferrerClaimed('ok'),
       ]);
       await restart();

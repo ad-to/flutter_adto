@@ -108,4 +108,33 @@ void main() {
       expect(classifyInstallState(isAndroid: false), isNull);
     });
   });
+
+  test('a new iOS install needs the dates of the build and Library, and a '
+      'build that is not newer than either folder by more than a day', () {
+    const day = 86400000;
+    const t0 = 1700000000000;
+    for (final (executable, library, documents, isNew) in [
+      (t0 - 30 * day, t0, null, true),
+      (t0 + day, t0, t0, true),
+      (t0 + day + 1, t0, null, false),
+      (t0 + day + 1, t0, t0 + day, false),
+      // Documents is from before the build: the app was here, whatever Library
+      // says.
+      (t0, t0, t0 - day, true),
+      (t0, t0, t0 - day - 1, false),
+      (null, t0, t0, false),
+      (t0, null, t0, false),
+      (null, null, null, false),
+    ]) {
+      expect(
+        isNewIosInstall(
+          executableCtimeTs: executable,
+          libraryCtimeTs: library,
+          documentsCtimeTs: documents,
+        ),
+        isNew,
+        reason: '$executable $library $documents',
+      );
+    }
+  });
 }

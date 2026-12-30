@@ -169,7 +169,9 @@ When it can, AdTo uses exact signals instead of a guess:
 - **iOS:** the AdTo web page copies the link, and the app reads it on the first launch. On
   iOS 16+ the user sees an "Allow Paste" alert. `adto.willShowPasteboardPrompt()` tells you
   beforehand, and `AdtoPasteButton` lets the user paste without the alert.
-- **Optional:** Meta install referrer (`fbAppId`) and Apple Search Ads.
+- **Apple Ads (iPhone):** Apple tells AdTo which campaign brought the install. On by default,
+  see [Privacy](#privacy).
+- **Optional:** Meta install referrer (`fbAppId`).
 
 Full details: [Deterministic attribution](https://docs.adto.app/sdk/deterministic-attribution/).
 
@@ -318,6 +320,14 @@ The SDK sends:
 - **Basic device info:** an app-specific device id (not the advertising id), the model, the
   OS, the screen size, the network type and display settings such as text size and dark mode.
 - **The tapped link:** from the store on Android, or the copied link on iOS.
+- **The Apple Ads token (iPhone):** AdTo asks Apple with it which of your Apple Ads campaigns
+  brought the install. It is on by default and shows no prompt. To turn it off, use the
+  **Apple Ads** switch in Dashboard → Apps → your app → Integrations, or pass a `collect` set
+  without `AdtoCollection.appleSearchAdsToken`. To prevent the SDK from reading or sending the
+  token even on the first launch, pass that `collect` set: the dashboard switch takes effect once
+  the SDK receives the setting. Before then, the SDK may send a token, which the server discards
+  when the switch is off. By default only new installs send it. While it is on, include
+  **Advertising Data** in your App Store privacy answers.
 - **What you send:** the data you pass to `identify` and the track calls.
 
 It **never** reads the advertising id (IDFA or GAID), so you don't need the App Tracking

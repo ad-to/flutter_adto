@@ -3,6 +3,7 @@
   "app_id": "6f0f6a2e-8c1d-4f8e-9b2a-3c4d5e6f7a8b",
   "fb_app_id": "1234567890",
   "oem_store_referrers": true,
+  "apple_ads_token": true,
   "read_clipboard_on_install": true,
   "ios_tap_to_store": false,
   "ios_app_scheme": "acme",

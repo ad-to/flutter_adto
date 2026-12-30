@@ -28,6 +28,7 @@ void main() {
   test('parses the wire shape', () {
     final c = AdtoSdkConfig.fromJson(fixture);
     expect(c.fbAppId, '1234567890');
+    expect(c.appleAdsToken, isTrue);
     expect(c.readClipboardOnInstall, isTrue);
     expect(c.linkHosts, [
       'go.acme.app',
@@ -41,6 +42,26 @@ void main() {
       AdtoEnvironment.test,
     );
     expect(c.toJson()['environment'], 'live');
+  });
+
+  test('the Apple Ads switch is on unless the server says off', () {
+    AdtoSdkConfig read(Map<String, dynamic> json) =>
+        AdtoSdkConfig.fromJson({...fixture, ...json});
+    expect(read({'apple_ads_token': false}).appleAdsToken, isFalse);
+    expect(read({'apple_ads_token': null}).appleAdsToken, isTrue);
+    expect(
+      AdtoSdkConfig.fromJson(
+        {...fixture}..remove('apple_ads_token'),
+      ).appleAdsToken,
+      isTrue,
+    );
+    // And it survives the cache.
+    expect(
+      AdtoSdkConfig.fromJson(
+        read({'apple_ads_token': false}).toJson(),
+      ).appleAdsToken,
+      isFalse,
+    );
   });
 
   test(

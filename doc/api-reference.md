@@ -95,7 +95,7 @@ const AdtoConfig({
 | `enableDebugLogging` | `bool` | Print SDK logs. |
 | `installReferrerProvider` | `InstallReferrerProvider?` | Custom Play referrer source, Android only. |
 | `installReferrerTimeout` | `Duration` | First-launch wait for the Android referrer. |
-| `collect` | `Set<AdtoCollection>?` | What this build collects. `null`: the device tier, the pasteboard and OEM referrers as set on the dashboard (else the pasteboard on iOS only, the OEM referrers on), no Apple Search Ads token, the ad id when `advertisingIdProvider` is set. A set is exact: what it leaves out is never collected, whatever the dashboard says. See [Collection](#collection). |
+| `collect` | `Set<AdtoCollection>?` | What this build collects. `null`: the device tier, the Apple Ads token, the pasteboard and OEM referrers as set on the dashboard (else the token on, the pasteboard on iOS only, the OEM referrers on), the ad id when `advertisingIdProvider` is set. A set is exact: what it leaves out is never collected, whatever the dashboard says. See [Collection](#collection). |
 | `advertisingIdProvider` | `AdvertisingIdProvider?` | Reads the IDFA or GAID; pass `AdtoAdId.provider` from `flutter_adto_adid`. The core package never reads it. |
 | `fbAppId` | `String?` | Enables Meta's on-device referrer on Android; `null` takes the Facebook App ID saved in the dashboard. |
 | `persistDeviceId` | `bool` | Keep the first IDFV in the iOS Keychain. |
@@ -106,7 +106,8 @@ const AdtoConfig({
 | `effectiveBaseUrl` | `String get` | `baseUrl` with trailing slashes removed, or the default. |
 | `effectiveLinkRootDomain` | `String? get` | `linkRootDomain` with trailing dots removed; `adto.app` when both are unset; `null` (use the API host) when only `baseUrl` is set. |
 | `collectsDeviceTier` | `bool get` | The device tier is collected: `collect` is `null` or names `deviceTier`. |
-| `collectsAppleSearchAdsToken` | `bool get` | `collect` names `appleSearchAdsToken`. |
+| `collectsAppleSearchAdsToken` | `bool get` | `collect` is `null` or names `appleSearchAdsToken`. With `null` the dashboard's switch can still turn the token off. |
+| `appleSearchAdsTokenSetting` | `bool? get` | The Apple Ads token as `collect` sets it; `null` defers to the dashboard. |
 | `collectsAdId` | `bool get` | `advertisingIdProvider` is set and `collect` is `null` or names `adId`. |
 | `pasteboardSetting` | `bool? get` | The pasteboard read as `collect` sets it; `null` defers to the dashboard. |
 | `oemReferrersSetting` | `bool? get` | The OEM referrers as `collect` sets them; `null` defers to the dashboard. |
@@ -129,10 +130,12 @@ const AdtoConfig({
 | `deviceTier` | Device id (IDFV / `ANDROID_ID`), model, manufacturer, CPU, OS build, screen, connectivity, carrier; the settings: text size and Increase Contrast (iOS only), dark mode and Reduce Motion (Android: Remove animations); the device ping | Device ID (analytics, linked); Product Interaction | Device or other IDs; App activity |
 | `pasteboard` | A copied AdTo link that names a click, read once at first launch | None (no required-reason API); iOS 16+ shows the paste alert | None; Android 12+ shows the clipboard notice |
 | `oemReferrers` | The Huawei, Samsung, Xiaomi and vivo store referrers (Android) | Not applicable | None of its own: the store's referrer for this install |
-| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+); no IDFA, no prompt | Advertising Data (developer advertising) | Not applicable |
+| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Apps → your app → Integrations) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked, not tracking) | Not applicable |
 | `adId` | The IDFA after ATT, or the GAID, from `advertisingIdProvider` | Device ID used for tracking; the ATT prompt | Advertising ID; the `AD_ID` permission |
 
 Installs and link clicks carry the plain OS version (`17.5`, `14`) whatever `collect` names, when the phone gives one.
+
+To prevent the SDK from reading or sending the token even on the first launch, pass `collect` without `AdtoCollection.appleSearchAdsToken`. The dashboard switch takes effect once the SDK receives the setting. Before then, the SDK may send a token, which the server discards when the switch is off. By default only a new install sends the token; a phone that had the app before does so only when `collect` names it.
 
 `class AdtoAdvertisingId` is an id as the provider reads it: `id` (`String?`, `null` when limited) and `limited` (`bool`, default `false`: the user limited ad tracking). A limited id is never sent; the install carries `ad_tracking_limited: true` instead.
 
@@ -403,6 +406,7 @@ At `initialize` the SDK reads the app's settings from the server (`GET /api/v1/s
 | `appId` | `String` | The app the settings belong to |
 | `fbAppId` | `String?` | The Facebook App ID for Meta's install referrer |
 | `oemStoreReferrers` | `bool` | Read the OEM store referrers |
+| `appleAdsToken` | `bool` | Read the Apple Ads token (iOS): the dashboard's Apple Ads switch; `true` when the server does not say |
 | `readClipboardOnInstall` | `bool?` | The pasteboard read; `null` is the platform default |
 | `iosTapToStore` | `bool` | Whether the app uses iOS tap-to-store |
 | `iosAppScheme`, `androidAppScheme` | `String?` | The custom schemes registered in the dashboard |
