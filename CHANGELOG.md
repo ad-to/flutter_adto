@@ -7,6 +7,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- **The Apple Ads token is now on by default on iPhone**, so the dashboard shows which Apple Ads
+  campaign brought an install without a change in your code. The user sees no prompt, and the
+  advertising id is still never read. Android has no such token.
+  - **To turn it off:** use the Apple Ads switch in the dashboard (Apps → your app), or pass a
+    `collect` set without `AdtoCollection.appleSearchAdsToken`. A `collect` set is exact, as
+    before: it wins over the switch, so an app that already passes one sees no change.
+  - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
+    tracking, for analytics and developer advertising). The SDK's privacy manifest now
+    declares it.
+  - Installs registered before this version send no token after the update. When the token was not
+    ready at the first launch, a later launch sends it.
+  - On iOS 16.1 to 16.5 reading the token resets SKAdNetwork conversion values set before it. There
+    only the first try of a new install reads it, unless `collect` names it.
+
+### Added
+
+- `AdtoSdkConfig.appleAdsToken` (also in `diagnostics().serverConfig`) and
+  `AdtoConfig.appleSearchAdsTokenSetting`. `AdtoConfig.collectsAppleSearchAdsToken` is now true
+  without a `collect` set.
+
 ### Fixed
 
 - **A Wi-Fi sign-in page could take or discard events.** An answer that is not AdTo's (it has no

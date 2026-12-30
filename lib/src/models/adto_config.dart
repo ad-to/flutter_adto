@@ -61,10 +61,10 @@ class AdtoConfig {
   final bool persistDeviceId;
 
   /// What this build collects. Null (the default): the device tier,
-  /// the pasteboard and OEM referrers as set on the dashboard (else the
-  /// pasteboard read on iOS only and the OEM referrers on), no Apple Search
-  /// Ads token, and the advertising id only when [advertisingIdProvider] is
-  /// given. A set is exact: what it leaves out is never collected, whatever
+  /// the Apple Ads token, the pasteboard and OEM referrers as set on the
+  /// dashboard (else the token on, the pasteboard read on iOS only and the OEM
+  /// referrers on), and the advertising id only when [advertisingIdProvider]
+  /// is given. A set is exact: what it leaves out is never collected, whatever
   /// the dashboard says. See [AdtoCollection] for what each value sends
   /// and the store disclosures it triggers.
   ///
@@ -120,9 +120,18 @@ class AdtoConfig {
   /// The device tier (device id, hardware, screen, network, carrier).
   bool get collectsDeviceTier => _has(AdtoCollection.deviceTier, true);
 
-  /// The Apple Search Ads attribution token.
+  /// The Apple Ads attribution token, before the dashboard's switch: true
+  /// unless [collect] leaves it out. [appleSearchAdsTokenSetting] tells
+  /// whether the switch counts.
   bool get collectsAppleSearchAdsToken =>
-      _has(AdtoCollection.appleSearchAdsToken, false);
+      _has(AdtoCollection.appleSearchAdsToken, true);
+
+  /// The Apple Ads token as this build sets it; null leaves it to the
+  /// dashboard, then on.
+  bool? get appleSearchAdsTokenSetting =>
+      collect == null
+          ? null
+          : collect!.contains(AdtoCollection.appleSearchAdsToken);
 
   /// The advertising id, which also needs an [advertisingIdProvider].
   bool get collectsAdId =>

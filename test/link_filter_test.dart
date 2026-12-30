@@ -182,6 +182,29 @@ void main() {
     });
   });
 
+  test('the iOS versions where reading the Apple Ads token resets the '
+      'conversion values', () {
+    for (final (version, resets) in [
+      ('Version 16.0.3 (Build 20A392)', false),
+      ('Version 16.1 (Build 20B82)', true),
+      ('Version 16.5.1 (Build 20F75)', true),
+      ('16.5', true),
+      ('Version 16.6 (Build 20G75)', false),
+      ('Version 16.7.10 (Build 20H350)', false),
+      ('Version 15.7.1 (Build 19H117)', false),
+      ('Version 17.1 (Build 21B74)', false),
+      ('16', false),
+      ('', false),
+      ('unknown', false),
+    ]) {
+      expect(
+        attributionTokenResetsConversionValues(version),
+        resets,
+        reason: version,
+      );
+    }
+  });
+
   group('iosMajorVersion', () {
     test('parses Platform.operatingSystemVersion shapes', () {
       expect(iosMajorVersion('Version 17.5 (Build 21F79)'), 17);

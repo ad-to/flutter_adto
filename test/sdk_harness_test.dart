@@ -68,6 +68,15 @@ class Harness {
   /// What the native getMetaReferrer answers (null: no record).
   Map<String, Object?>? metaReferrer;
 
+  /// What the native getAttributionToken answers (null: no token), how often
+  /// it was asked, and when set, what the answer waits for.
+  String? attributionToken;
+  int attributionTokenReads = 0;
+  Completer<void>? attributionTokenHold;
+
+  /// What the native getInstallDates answers (null: nothing).
+  Map<String, Object?>? installDates;
+
   /// Whether the app's package info answers. Off for a test that fakes
   /// package_info_plus's channel itself; the plugin keeps the first answer
   /// it gets for the whole file, so such a test needs a file of its own.
@@ -146,6 +155,12 @@ class Harness {
           installReferrerReads++;
           await installReferrersHold?.future;
           return installReferrers;
+        case 'getAttributionToken':
+          attributionTokenReads++;
+          await attributionTokenHold?.future;
+          return attributionToken;
+        case 'getInstallDates':
+          return installDates;
         case 'pasteboardChangeCount':
           return pasteboardChangeCount;
         case 'pasteboardHasUrl':

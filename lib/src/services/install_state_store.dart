@@ -34,6 +34,11 @@ import 'sdk_storage.dart';
 ///    the sdk_click is sent).
 ///  - `referrer_sent`: the server has a referrer from this install. A
 ///    referrer whose status is not final is sent only while it has none.
+///  - `asa_owed`: this install was registered while the Apple Ads token was
+///    wanted but not ready. Only then does a later launch claim one that is on
+///    by default. A file without it owes none, so installs that an older
+///    version registered, when the token was off by default, send none after
+///    the update.
 ///
 /// Pure JSON, best-effort I/O (never throws into app code), test-injectable
 /// directory like the other stores. Each write replaces the file in one step
@@ -59,6 +64,7 @@ class InstallState {
     this.referrerLaunches = 0,
     this.referrerSent = false,
     this.asaClaimed = false,
+    this.asaOwed = false,
     this.recoveredFrom,
     this.pluginVersion = packageVersion,
   });
@@ -88,6 +94,10 @@ class InstallState {
   /// obtained.
   final bool asaClaimed;
 
+  /// A try of this SDK registered (or tried to register) the install without
+  /// the Apple Ads token, which it wanted. False in a file written without it.
+  final bool asaOwed;
+
   /// The install id the server answered `install_not_found` for; this
   /// registration replaces it.
   final String? recoveredFrom;
@@ -110,6 +120,7 @@ class InstallState {
     int? referrerLaunches,
     bool? referrerSent,
     bool? asaClaimed,
+    bool? asaOwed,
   }) {
     return InstallState(
       status: status ?? this.status,
@@ -128,6 +139,7 @@ class InstallState {
       referrerLaunches: referrerLaunches ?? this.referrerLaunches,
       referrerSent: referrerSent ?? this.referrerSent,
       asaClaimed: asaClaimed ?? this.asaClaimed,
+      asaOwed: asaOwed ?? this.asaOwed,
       recoveredFrom: recoveredFrom,
       pluginVersion: pluginVersion,
     );
@@ -151,6 +163,7 @@ class InstallState {
     'referrer_launches': referrerLaunches,
     'referrer_sent': referrerSent,
     'asa_claimed': asaClaimed,
+    if (asaOwed) 'asa_owed': true,
     if (recoveredFrom != null) 'recovered_from': recoveredFrom,
     'plugin_version': pluginVersion,
   };
@@ -187,6 +200,7 @@ class InstallState {
       referrerLaunches: (json['referrer_launches'] as num?)?.toInt() ?? 0,
       referrerSent: json['referrer_sent'] == true,
       asaClaimed: json['asa_claimed'] == true,
+      asaOwed: json['asa_owed'] == true,
       recoveredFrom: json['recovered_from'] as String?,
       pluginVersion: json['plugin_version'] as String? ?? packageVersion,
     );
@@ -406,6 +420,7 @@ class InstallStateStore {
     required bool referrerClaimed,
     String? referrerStatus,
     bool referrerSent = false,
+    bool asaOwed = false,
     DateTime? now,
   }) async {
     final s = _current;
@@ -417,6 +432,7 @@ class InstallStateStore {
       referrerClaimed: referrerClaimed,
       referrerStatus: referrerStatus,
       referrerSent: referrerSent,
+      asaOwed: asaOwed,
       clearLastError: true,
     );
     await _persist(next);
@@ -465,10 +481,21 @@ class InstallStateStore {
     return next;
   }
 
+  /// This try goes without the Apple Ads token it wanted. Written before the
+  /// request, whose answer may never come.
+  Future<InstallState?> markAsaOwed() async {
+    final s = _current;
+    if (s == null || s.asaOwed) return s;
+    final next = s.copyWith(asaOwed: true);
+    await _persist(next);
+    return next;
+  }
+
+  /// The server has the Apple Ads token, or no longer knows the install.
   Future<InstallState?> markAsaClaimed() async {
     final s = _current;
     if (s == null) return null;
-    final next = s.copyWith(asaClaimed: true);
+    final next = s.copyWith(asaClaimed: true, asaOwed: false);
     await _persist(next);
     return next;
   }

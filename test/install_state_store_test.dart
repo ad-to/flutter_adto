@@ -249,6 +249,37 @@ void main() {
     },
   );
 
+  test(
+    'asa_owed survives a restart, is false in a file without it, and ends '
+    'with the claim, a registration that had the token and a recovery',
+    () async {
+      Future<bool> owed() async {
+        await restart();
+        return (await store.load())!.asaOwed;
+      }
+
+      await store.begin();
+      expect(await owed(), isFalse);
+      await store.markAsaOwed();
+      expect(await owed(), isTrue);
+      await store.markFailed('timeout');
+      expect(await owed(), isTrue);
+      await store.markTracked(installId: 'i', referrerClaimed: true);
+      expect(await owed(), isFalse);
+      await store.markTracked(
+        installId: 'i',
+        referrerClaimed: true,
+        asaOwed: true,
+      );
+      expect(await owed(), isTrue);
+      await store.markAsaClaimed();
+      expect(await owed(), isFalse);
+      await store.markAsaOwed();
+      await store.beginRecovery('i');
+      expect(await owed(), isFalse);
+    },
+  );
+
   test('referrer_sent survives a restart, is false in a file without it, and '
       'starts over with a recovery and a reinstall', () async {
     Future<bool> sent() async {
