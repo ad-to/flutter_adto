@@ -564,7 +564,7 @@ void main() {
         expect(await queue.readAsString(), leftover, reason: 'still locked');
         _LockableFile.locked = false;
         await comeBack();
-        await h.settle();
+        await h.until(() => queue.readAsStringSync().isEmpty);
         expect(await queue.readAsString(), isEmpty);
         await expectSilent();
         expect(SdkStateStore().unreadable, isFalse);
@@ -1018,7 +1018,7 @@ void main() {
         final binding = TestWidgetsFlutterBinding.instance;
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-        await h.settle();
+        await h.until(() => queue.readAsStringSync().isEmpty);
         expect(SdkStateStore().unreadable, isFalse);
         expect(await queue.readAsString(), isEmpty);
         await expectSilent();
