@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## [1.1.1] - 2026-12-31
+
+### Fixed
+
+- **The iOS privacy manifest said that the advertising ID is not linked to the user.** AdTo keeps it
+  with the install, so the manifest now says linked. The package reads and sends nothing new, but
+  compare your App Store privacy answers: Device ID, linked to the user and used for tracking.
 
 ### Added
 

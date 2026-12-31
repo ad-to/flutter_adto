@@ -2,11 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- This package reads the IDFA (only once ATT is authorized) and
-	     hands it to flutter_adto, which sends it with the install. It
-	     contacts no domain itself, so NSPrivacyTrackingDomains is empty.
-	     The IDFA is collected for tracking by definition: declare "Device
-	     ID", used for tracking, in your App Privacy answers. -->
+	<!-- Only for apps that add this package. It reads the advertising
+	     identifier (IDFA) once the user has allowed tracking, and
+	     flutter_adto sends it with the install, so it is linked. An app that
+	     uses this package declares "Device ID", linked and used for tracking,
+	     in its App Store privacy answers.
+	     NSPrivacyTrackingDomains is empty although NSPrivacyTracking is true:
+	     flutter_adto sends the id to the host of the AdTo API, together with
+	     everything else. iOS blocks every request to a host that is named here
+	     while the user has not allowed tracking, so naming it would also stop
+	     links, events and the install of a user who said no. -->
 	<key>NSPrivacyTracking</key>
 	<true/>
 	<key>NSPrivacyTrackingDomains</key>
@@ -17,7 +22,7 @@
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeDeviceID</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
-			<false/>
+			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypePurposes</key>

@@ -34,8 +34,8 @@ set without `AdtoCollection.adId` turns the read off even with a provider.
 
 - **iOS:** add `NSUserTrackingUsageDescription` to `Info.plist`; without it
   `requestTracking()` does not prompt (iOS would terminate the app). The
-  bundled privacy manifest declares the IDFA as a Device ID used for
-  tracking.
+  bundled privacy manifest declares the IDFA as a Device ID, linked to the
+  user and used for tracking.
 - **Android:** the `AD_ID` permission merges into your manifest. Declare
   "Advertising ID" in the Play Console (Policy → App content → Advertising
   ID) and in Data safety.
@@ -44,7 +44,7 @@ set without `AdtoCollection.adId` turns the read off even with a provider.
 
 | Store | What to declare |
 |---|---|
-| App Store (App Privacy) | Device ID, used for tracking (third-party advertising or developer advertising, as you use it) |
+| App Store (App Privacy) | Device ID, linked to the user and used for tracking (third-party advertising or developer advertising, as you use it) |
 | Google Play (Data safety) | Device or other IDs: Advertising ID; collected, for advertising or marketing and analytics |
 
 The full table for every `AdtoCollection` value is on

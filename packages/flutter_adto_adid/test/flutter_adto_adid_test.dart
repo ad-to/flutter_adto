@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_adto/flutter_adto.dart';
 import 'package:flutter_adto_adid/flutter_adto_adid.dart';
@@ -59,5 +61,20 @@ void main() {
       advertisingIdProvider: AdtoAdId.provider,
     );
     expect(config.collectsAdId, isTrue);
+  });
+
+  // The server keeps the id with the install.
+  test('the privacy manifest says linked and used for tracking', () {
+    final manifest =
+        File(
+          'ios/flutter_adto_adid/Sources/flutter_adto_adid/PrivacyInfo.xcprivacy',
+        ).readAsStringSync();
+    for (final key in [
+      'NSPrivacyTracking',
+      'NSPrivacyCollectedDataTypeLinked',
+      'NSPrivacyCollectedDataTypeTracking',
+    ]) {
+      expect(manifest, matches('<key>$key</key>\\s*<true/>'), reason: key);
+    }
   });
 }
