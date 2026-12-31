@@ -2987,7 +2987,7 @@ void main() {
           return null;
         };
         final initialized = FlutterAdto().initialize(config);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await h.until(() => installs().isNotEmpty);
         expect(installs(), hasLength(1), reason: 'the try is in flight');
         await FlutterAdto().identify(customerId: 'waits-1');
         final flushed = FlutterAdto().flush();
