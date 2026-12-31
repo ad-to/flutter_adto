@@ -58,7 +58,8 @@ class AdtoAdvertisingId {
   final String? id;
 
   /// The user limited ad tracking (Android opt-out or deleted id, iOS ATT
-  /// not authorized). The SDK then sends no id, only the flag.
+  /// not authorized). The SDK then sends no id, only the flag. A blank [id] or
+  /// one of zeros counts as limited too.
   final bool limited;
 }
 

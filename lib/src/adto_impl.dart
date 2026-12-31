@@ -228,11 +228,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   /// The advertising id from the host's provider, or null. A limited
-  /// id is never sent; only the limited flag is.
+  /// id is never sent; only the limited flag is. A blank id or one of zeros is
+  /// what a platform gives when the user allows none, so it counts as limited.
   Future<AdtoAdvertisingId?> _readAdvertisingId(AdtoConfig config) async {
     final provider = config.advertisingIdProvider;
     if (provider == null || !config.collectsAdId) return null;
-    return _guard(provider);
+    final read = await _guard(provider);
+    final id = read?.id?.trim();
+    if (read == null || id == null) return read;
+    return RegExp(r'^[0-]*$').hasMatch(id)
+        ? const AdtoAdvertisingId(limited: true)
+        : AdtoAdvertisingId(id: id, limited: read.limited);
   }
 
   /// One random id per process, stamped on every event.

@@ -2618,6 +2618,37 @@ void main() {
     expect(body['ad_tracking_limited'], isTrue);
   });
 
+  for (final (name, id, sent, limited) in [
+    ('of zeros', '00000000-0000-0000-0000-000000000000', null, true),
+    ('of zeros without dashes', '0' * 32, null, true),
+    (
+      'of zeros in blanks',
+      ' 00000000-0000-0000-0000-000000000000\n',
+      null,
+      true,
+    ),
+    ('that is empty', '', null, true),
+    ('of blanks', '  ', null, true),
+    ('in blanks', ' IDFA-1\n', 'IDFA-1', false),
+    ('that is missing', null, null, false),
+  ]) {
+    test("an app's own provider gives an id $name", () async {
+      await FlutterAdto().initialize(
+        AdtoConfig(
+          apiKey: config.apiKey,
+          baseUrl: config.baseUrl,
+          linkRootDomain: config.linkRootDomain,
+          advertisingIdProvider: () async => AdtoAdvertisingId(id: id),
+        ),
+      );
+      await h.settle();
+      final body = installBody();
+      expect(body['ad_id'], sent);
+      expect(body.containsKey('ad_id'), sent != null);
+      expect(body['ad_tracking_limited'], limited);
+    });
+  }
+
   test(
     'an empty collect set reads no ad id and sends no device ping',
     () async {

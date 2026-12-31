@@ -43,6 +43,15 @@ switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set wit
 
 ### Fixed
 
+- **The dashboard's pasteboard and Apple Ads switches did not count at the first
+  `setEnabled(true)`.** An app that starts with `enabled: false` read the pasteboard and the Apple
+  Ads token before it had the dashboard's settings, so with the pasteboard switched off there an
+  iPhone could still show the paste question. The install now waits for the settings, for at most
+  2.5 seconds and only when none are saved, as a start with collection on does. `setEnabled` itself
+  does not wait. An app that passes a `collect` set was not affected.
+- **A blank advertising id or one of zeros was sent as a real one** when it came from an app's own
+  `advertisingIdProvider`. It now counts as limited: the install carries `ad_tracking_limited: true`
+  and no id. `flutter_adto_adid` already did this.
 - **A store referrer or Apple Ads token sent after the registration could be lost.** An answer
   without an install id, such as a JSON answer from a proxy or gateway on the way, counted as
   AdTo's. The referrer or token is now sent again at a later launch.

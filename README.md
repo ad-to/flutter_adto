@@ -226,7 +226,8 @@ await adto.setEnabled(true);
 Before the first answer, `enabled: false` queues events (including `identify`) on disk
 and holds the last 10 link reports in memory for this process. If the user agrees,
 `setEnabled(true)` sends the held reports and events. The queue drops events older
-than seven days when it flushes.
+than seven days when it flushes. The first time, the install waits up to 2.5 seconds for
+your dashboard settings, so a pasteboard or Apple Ads switch that is off there counts.
 
 **If the user declines or withdraws consent, call `await adto.setEnabled(false)`.**
 Collection stops immediately. The SDK saves the denial before clearing queued events
