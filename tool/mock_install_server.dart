@@ -1,7 +1,7 @@
 // A stand-in AdTo API for tool/device_restart_test.sh. It records
 // every install registration and answers 503 until told otherwise, then the
-// organic verdict of test/fixtures/wire/. Every other /api/v1 call gets a
-// 200. Request signatures are not checked.
+// organic verdict of test/fixtures/wire/. A claim gets that verdict,
+// unchanged. Every other /api/v1 call gets a 200. Request signatures are not checked.
 //
 //   dart run tool/mock_install_server.dart [port]
 //   POST /_mock/accept   start answering installs with 200
@@ -52,6 +52,10 @@ Future<void> main(List<String> args) async {
           },
         };
       }
+    } else if (req.method == 'POST' &&
+        path.startsWith('/api/v1/app-installs/') &&
+        path.endsWith('/claim')) {
+      answer = {...verdict, 'claim': 'unchanged'};
     } else if (path == '/api/v1/attribution') {
       status = 404;
       answer = {
