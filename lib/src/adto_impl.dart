@@ -2428,7 +2428,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   /// The server always names the install, also when it answers a claim. Another
-  /// answer is from something in between, like a page that is not JSON.
+  /// answer is from something in between, like a proxy or a gateway.
   static void _checkNamesInstall(AdtoAppInstallResponse answer) {
     if (answer.installId?.trim().isNotEmpty != true) {
       throw AdtoError.networkError(

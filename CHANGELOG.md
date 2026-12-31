@@ -21,9 +21,10 @@ switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set wit
     Ads), or pass a `collect` set without `AdtoCollection.appleSearchAdsToken`. A `collect` set
     is exact, as before: it wins over the switch, so an app that already passes one sees no
     change.
-  - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
-    tracking, for analytics and developer advertising). The SDK's privacy manifest now
-    declares it.
+  - **App Store privacy answers:** include Advertising Data (linked to the user, for analytics
+    and developer advertising). The SDK's privacy manifest now declares it. The SDK itself uses
+    none of it for tracking. If you connect an ad network in the dashboard, check your App Store
+    answers for that too.
   - **On the first launch:** to prevent the SDK from reading or sending the token even then, pass
     `collect` without `AdtoCollection.appleSearchAdsToken`. The dashboard switch takes effect once the SDK
     receives the setting. Before then, the SDK may send a token, which the server discards when the
@@ -43,13 +44,13 @@ switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set wit
 ### Fixed
 
 - **A store referrer or Apple Ads token sent after the registration could be lost.** An answer
-  without an install id, such as that of a Wi-Fi sign-in page, counted as AdTo's. The referrer or
-  token is now sent again at a later launch.
+  without an install id, such as a JSON answer from a proxy or gateway on the way, counted as
+  AdTo's. The referrer or token is now sent again at a later launch.
 - **The iOS privacy manifest did not list all that the SDK sends.** New in it: Coarse Location (the
   place AdTo finds from the IP address; the SDK never asks for the location), Product Interaction,
   Other Diagnostic Data and Other Data Types. Your app's events (Other Usage Data) are now marked as
-  linked to the user. The SDK sends nothing new, but compare your App Store privacy answers with
-  the list.
+  linked to the user. Device ID and User ID now also name App Functionality. The SDK sends nothing
+  new, but compare your App Store privacy answers with the list.
 - **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
   install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
   store referrer or Apple Ads token. Both are now tried again.

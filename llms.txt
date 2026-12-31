@@ -70,12 +70,12 @@ const AdtoConfig({
 | `deviceTier` | Device id (IDFV / `ANDROID_ID`), model, manufacturer, CPU, OS build, screen, connectivity, carrier; the settings: text size and Increase Contrast (iOS only), dark mode and Reduce Motion (Android: Remove animations); the device ping | Device ID (analytics and app functionality, linked); Product Interaction; Other Data Types | Device or other IDs; App activity |
 | `pasteboard` | A copied AdTo link that names a click, read once at first launch | None (no required-reason API); iOS 16+ shows the paste alert | None; Android 12+ shows the clipboard notice |
 | `oemReferrers` | The Huawei, Samsung, Xiaomi and vivo store referrers (Android) | Not applicable | None of its own: the store's referrer for this install |
-| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Integrations → Apple Ads) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked, not tracking) | Not applicable |
+| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Integrations → Apple Ads) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked; the SDK itself does not use it for tracking) | Not applicable |
 | `adId` | The IDFA after ATT, or the GAID, from `advertisingIdProvider` | Device ID used for tracking; the ATT prompt | Advertising ID; the `AD_ID` permission |
 
 Installs and link clicks carry the plain OS version (`17.5`, `14`) whatever `collect` names, when the phone gives one.
 
-The iOS privacy manifest declares everything the SDK can send, all of it linked to the user and none of it used for tracking. Beside the types in the table:
+The iOS privacy manifest declares everything the SDK can send, all of it linked to the user. The SDK itself uses none of it for tracking. If you connect an ad network in the dashboard, check your App Store answers for that too. Beside the types in the table:
 
 - **Always:** Coarse Location (the country, region and city that the server finds from the IP address; the SDK never asks for the location), Product Interaction (the install, opened links, screen views), Other Diagnostic Data (how often the install was sent and why the last try failed) and Other Data Types (the app and OS version, language, time zone and install dates; with the device tier also the model, screen, network type and display settings).
 - **When your app passes them:** User ID, Name, Email Address, Phone Number and Other Data Types (the gender and sign-in method) in `identify`, User ID also in `createReferralLink`, Purchase History in `trackConversion`, and Other Usage Data in `trackEvent`.
@@ -150,7 +150,7 @@ The verdict on `onAppInstalled`, `currentAppInstall`, `getAttributionData()` and
 
 | Field | Type | Meaning |
 |---|---|---|
-| `status` | `String` | `'pending'`, `'resolved'`, `'no_attribution'`, `'invalid'`, `'expired'` or `'failed'` |
+| `status` | `String` | `'pending'`, `'resolved'`, `'no_attribution'`, `'invalid'` or `'expired'` |
 | `attribution` | `bool?` | Apple's verdict once answered |
 | `resolvedAt` | `DateTime?` | |
 | `orgId`, `campaignId`, `adGroupId`, `keywordId`, `adId` | `int?` | Apple Ads ids |

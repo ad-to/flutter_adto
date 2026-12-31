@@ -36,8 +36,9 @@ enum AdtoCollection {
   /// By default only a new install sends it; a phone that had the app before
   /// does so only when `collect` names it.
   /// No IDFA, no prompt. Apple: Advertising Data, linked to the user, used
-  /// for analytics and developer advertising, not for tracking. Android has
-  /// no such token.
+  /// for analytics and developer advertising. The SDK itself uses none of it
+  /// for tracking. If you connect an ad network in the dashboard, check your
+  /// App Store answers for that too. Android has no such token.
   appleSearchAdsToken,
 
   /// The advertising identifier (IDFA after the ATT prompt, GAID), read by
