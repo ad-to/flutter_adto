@@ -600,7 +600,8 @@ void main() {
         final logout = FlutterAdto().logout();
         read.complete();
         await logout;
-        await h.settle();
+        // The marker goes last, after the state is written.
+        await h.until(() => !marker().existsSync());
         expect(SdkStateStore().unreadable, isFalse);
         expect(SdkStateStore().customerId, isNull);
         expect(await state.readAsString(), isNot(contains('old-customer')));
