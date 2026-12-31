@@ -1400,6 +1400,56 @@
       ]
     },
     {
+      "id": "referrer-claim-without-an-install-id",
+      "topic": "referrers",
+      "about": "An answer to a late claim that names no install is not the server's, such as that of a Wi-Fi sign-in page. The next launch sends the claim again, until the server has it.",
+      "source": ["sdk_harness_test.dart: a late claim answered without an install id is sent again by the next launch"],
+      "platforms": ["android"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "tracked",
+            "install_attempt_id": "attempt-1",
+            "attempt": 1,
+            "created_at": { "$time": "-2d" },
+            "tracked_at": { "$time": "-2d" },
+            "install_id": "install-1",
+            "referrer_claimed": false,
+            "referrer_status": "timeout",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0"
+          }
+        },
+        "referrers": { "stores": { "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true } } },
+        "answers": { "/api/v1/app-installs/*/claim": { "body": { "ok": true } } }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }],
+            "files": { ".adto_install.json": { "referrer_claimed": false } }
+          }
+        },
+        { "close": {} },
+        { "answers": { "/api/v1/app-installs/*/claim": null } },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }],
+            "files": { ".adto_install.json": { "referrer_claimed": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 0 } }
+      ]
+    },
+    {
       "id": "referrer-replayed-registration",
       "topic": "referrers",
       "about": "On a replayed registration the server kept the first try's referrer, so this one is claimed at the next launch, once.",

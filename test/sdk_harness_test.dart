@@ -222,6 +222,14 @@ class Harness {
       if (request.url.path == '/api/v1/app-installs') {
         return http.Response(organic, 200, headers: json);
       }
+      if (request.url.path.endsWith('/claim')) {
+        final verdict = jsonDecode(organic) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({...verdict, 'claim': 'unchanged'}),
+          200,
+          headers: json,
+        );
+      }
       if (request.url.path.startsWith('/api/v1/resolve/')) {
         return http.Response(
           File('test/fixtures/wire/resolution.json').readAsStringSync(),
@@ -2848,6 +2856,23 @@ void main() {
       expect(h.pasteboardClears, 1);
     });
 
+    test('an answer without an install id clears nothing', () async {
+      h.answer =
+          (r) async =>
+              r.url.path.endsWith('/claim')
+                  ? http.Response('{"claim":"upgraded"}', 200)
+                  : null;
+      await FlutterAdto().initialize(config);
+      final heard = <String?>[];
+      FlutterAdto().onAppInstalled.listen((i) => heard.add(i.claim));
+      await h.settle();
+      await h.paste(link);
+      await h.settle();
+      expect(h.paths.where((p) => p.endsWith('/claim')), hasLength(1));
+      expect(h.pasteboardClears, 0);
+      expect(heard, isNot(contains('upgraded')));
+    });
+
     test(
       'a second read answered first, not credited, leaves the first its clear',
       () async {
@@ -3359,6 +3384,50 @@ void main() {
         expect((await claimsOver(3)).single['install_referrer'], ad);
       },
     );
+
+    test(
+      'a late claim answered without an install id is sent again by the next '
+      'launch',
+      () async {
+        h.installReferrers = {
+          'google_play': playFailed,
+          'samsung': samsungFailed,
+        };
+        await launch();
+        final server = h.answer!;
+        h.answer =
+            (r) async =>
+                r.url.path.endsWith('/claim')
+                    ? http.Response('{"ok":true}', 200)
+                    : server(r);
+        // One that leaves the question open, and one that settles it.
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        expect((await claimsOver(1)).single['install_referrer'], ad);
+        expect((await claimsOver(1)).single['install_referrer'], ad);
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        expect((await claimsOver(1)).single['install_referrer'], click);
+
+        h.answer = server;
+        expect((await claimsOver(3)).single['install_referrer'], click);
+      },
+    );
+
+    test('a late claim that never gets an answer with an install id is sent on '
+        'five launches', () async {
+      h.installReferrers = {
+        'google_play': playFailed,
+        'samsung': samsungFailed,
+      };
+      await launch();
+      final server = h.answer!;
+      h.answer =
+          (r) async =>
+              r.url.path.endsWith('/claim')
+                  ? http.Response('{"ok":true}', 200)
+                  : server(r);
+      h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+      expect(await claimsOver(7, reads: 6), hasLength(5));
+    });
 
     test(
       'a referrer on a registration the server replayed is claimed once: the '

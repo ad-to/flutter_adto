@@ -2399,13 +2399,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         final result = AdtoAppInstallResponse.fromJson(
           json as Map<String, dynamic>,
         );
-        // The server always names the install. Another answer is from something
-        // in between, like a page that is not JSON.
-        if (result.installId?.trim().isNotEmpty != true) {
-          throw AdtoError.networkError(
-            'Network error: the answer names no install',
-          );
-        }
+        _checkNamesInstall(result);
         return result;
       } on AdtoError catch (e) {
         last = e;
@@ -2433,6 +2427,16 @@ final class FlutterAdtoImpl implements FlutterAdto {
     throw last ?? AdtoError.networkError('Failed to log app install');
   }
 
+  /// The server always names the install, also when it answers a claim. Another
+  /// answer is from something in between, like a page that is not JSON.
+  static void _checkNamesInstall(AdtoAppInstallResponse answer) {
+    if (answer.installId?.trim().isNotEmpty != true) {
+      throw AdtoError.networkError(
+        'Network error: the answer names no install',
+      );
+    }
+  }
+
   // ---- late claims ---------------------------------------------
 
   /// `POST /api/v1/app-installs/:id/claim`: a deterministic signal that
@@ -2440,8 +2444,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// verdict when the signal names a click (or synthesizes one from a
   /// self-describing referrer); an `upgraded` verdict is re-emitted on
   /// [onAppInstalled]. Returns null on the server's 404 (unknown install —
-  /// nothing left to upgrade; callers stop retrying), rethrows other failures,
-  /// also a 404 without the server's request id: something in between sent it.
+  /// nothing left to upgrade; callers stop retrying), rethrows other failures.
+  /// A 404 without the server's request id and a 2xx without an install id are
+  /// failures too: something in between sent them.
   Future<AdtoAppInstallResponse?> _claim(
     String installId,
     Map<String, dynamic> body, {
@@ -2461,6 +2466,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       final verdict = AdtoAppInstallResponse.fromJson(
         json as Map<String, dynamic>,
       );
+      _checkNamesInstall(verdict);
       _log(
         'Install claim (${body['claim_source']}): ${verdict.claim} ${verdict.claimReason ?? ''}',
       );
