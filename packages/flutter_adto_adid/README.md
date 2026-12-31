@@ -38,7 +38,10 @@ set without `AdtoCollection.adId` turns the read off even with a provider.
   user and used for tracking.
 - **Android:** the `AD_ID` permission merges into your manifest. Declare
   "Advertising ID" in the Play Console (Policy → App content → Advertising
-  ID) and in Data safety.
+  ID) and in Data safety. Google Play's
+  [rules on using the advertising ID together with persistent identifiers](https://support.google.com/googleplay/android-developer/answer/9857753)
+  such as `ANDROID_ID` apply to your app; a `collect` set without
+  `AdtoCollection.deviceTier` stops the SDK from sending `ANDROID_ID`.
 
 ## Store disclosures
 
