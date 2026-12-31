@@ -286,8 +286,23 @@ class Harness {
   }
 
   /// Let fire-and-forget work (click logs, opens, pings) reach the client.
-  Future<void> settle() =>
-      Future<void>.delayed(const Duration(milliseconds: 300));
+  ///
+  /// Most of that work waits for a few file writes, which can take longer than
+  /// any fixed pause on a busy machine. So after the pause come more writes of
+  /// the same kind than the SDK makes in a row: they are slow when its are.
+  Future<void> settle() async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The root zone: a test may stand in for files in its own.
+    await Zone.root.run(() async {
+      final probes = await Directory.systemTemp.createTemp('adto_settle');
+      final temp = File('${probes.path}/probe.tmp');
+      for (var i = 0; i < 20; i++) {
+        await temp.writeAsString('{}', flush: true);
+        await temp.rename('${probes.path}/probe');
+      }
+      await probes.delete(recursive: true);
+    });
+  }
 
   /// Wait for [done], at most 10 seconds: a slow machine can need longer
   /// than any fixed pause. The test's own expectations say what went wrong.
