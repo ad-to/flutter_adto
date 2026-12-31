@@ -31,7 +31,7 @@ With [AdTo](https://adto.app/?utm_source=flutter_adto&utm_medium=readme) you mak
 
 ```yaml
 dependencies:
-  flutter_adto: ^1.5.2
+  flutter_adto: ^1.5.3
 ```
 
 You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
