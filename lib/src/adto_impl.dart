@@ -1156,7 +1156,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// request itself keeps its full budget: a cold connection that needs a
   /// few seconds still fills the cache for this and every later launch,
   /// instead of being cut off and retried from scratch each time.
-  Future<void> _loadSdkConfig() async {
+  ///
+  /// An install try that starts meanwhile waits too ([_runInstallTry]).
+  Future<void> _loadSdkConfig() {
+    late final Future<void> load;
+    load = _readSdkConfig().whenComplete(() {
+      if (identical(_settingsLoad, load)) _settingsLoad = null;
+    });
+    return _settingsLoad = load;
+  }
+
+  /// The newest [_loadSdkConfig] under way.
+  Future<void>? _settingsLoad;
+
+  Future<void> _readSdkConfig() async {
     final cached = await _sdkConfig.load();
     // Collection off: the cached settings only, no request.
     if (!_sdkState.enabled || _sdkConfig.isFresh()) return;
@@ -1750,7 +1763,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// or when another try's claim runs out.
   Future<void> _runInstallTry() async {
     final generation = _consentGeneration;
-    final run = await _trackAppInstallOnce(generation);
+    // The dashboard's settings decide what the try reads, so it waits for them
+    // wherever it was started from. After a no it does not begin: a try that
+    // read nothing must not count as the install's first.
+    await _settingsLoad;
+    if (_config == null || !identical(_instance, this)) return;
+    final run =
+        _canSend(generation)
+            ? await _trackAppInstallOnce(generation)
+            : const _InstallRun.failed('interrupted');
     // Disposed or replaced while the try ran: nothing follows it.
     if (_config == null || !identical(_instance, this)) return;
     if (!_canSend(generation) && run.kind != _InstallRunKind.settled) {
@@ -3228,7 +3249,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     _eventQueue.start(sender: _postEventsBatch);
     unawaited(_eventQueue.flush());
     unawaited(_loadSdkConfig());
-    // A launch that started disabled never registered the install: do it now.
+    // A launch that started disabled never registered the install: do it now,
+    // once those settings are there.
     unawaited(
       _trackAppInstallIfNeeded().catchError((Object e) {
         _log('Install registration after setEnabled(true) failed: $e');
