@@ -48,7 +48,9 @@ switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set wit
   Ads token before it had the dashboard's settings, so with the pasteboard switched off there an
   iPhone could still show the paste question. The install now waits for the settings, for at most
   2.5 seconds and only when none are saved, as a start with collection on does. `setEnabled` itself
-  does not wait. An app that passes a `collect` set was not affected.
+  does not wait. For these two switches an app that passes a `collect` set was not affected. The
+  Facebook App ID from the dashboard now counts for that registration too: on Android it went out
+  without Meta's install referrer.
 - **A blank advertising id or one of zeros was sent as a real one** when it came from an app's own
   `advertisingIdProvider`. It now counts as limited: the install carries `ad_tracking_limited: true`
   and no id. `flutter_adto_adid` already did this.

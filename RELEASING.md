@@ -33,6 +33,9 @@ stays publishable.
    `version.dart` and CHANGELOG versions, then publishes through pub.dev's
    GitHub OIDC flow. No pub.dev credential is stored in the repository.
 5. Create a GitHub release from the tag with the CHANGELOG entry as notes.
+6. When `packages/flutter_adto_adid` changed: bump its own version (`pubspec.yaml`, podspec,
+   CHANGELOG) in the same PR and, once flutter_adto is on pub.dev, run `tool/publish_adid.sh`.
+   The tag does not publish it.
 
 ## First publish (release day only)
 

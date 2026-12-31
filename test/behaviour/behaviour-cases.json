@@ -266,6 +266,24 @@
       ]
     },
     {
+      "id": "consent-no-and-yes-while-a-yes-waits",
+      "topic": "consent",
+      "about": "A no and a yes while a first yes waits for its settings: the last yes asks again and waits for that answer. The first answer starts nothing.",
+      "source": ["consent_settings_test.dart: a no and a yes while an earlier yes waits: the last yes counts"],
+      "start": { "answers": { "/api/v1/sdk-config": [{ "delay": "1s" }, { "delay": "2s" }] } },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "set_enabled": true },
+        { "together": [{ "set_enabled": false }, { "set_enabled": true }] },
+        { "wait": "1500ms" },
+        { "expect": { "requests": [], "referrer_reads": 0, "files": { ".adto_install.json": { "$absent": true } } } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } },
+        { "wait": "5m" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
       "id": "consent-saved-yes-beats-config",
       "topic": "consent",
       "about": "A saved yes wins over enabled false in the config.",
