@@ -5,17 +5,22 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.3] - 2026-12-31
+
+**Read this before you update an iPhone app: the Apple Ads token is now on by default.** While it
+is on, your App Store privacy answers need **Advertising Data**. To keep it off, use the Apple Ads
+switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set without
+`AdtoCollection.appleSearchAdsToken`. An app that already passes a `collect` set sees no change.
 
 ### Changed
 
 - **The Apple Ads token is now on by default on iPhone**, so the dashboard shows which Apple Ads
   campaign brought an install without a change in your code. The user sees no prompt, and the
   advertising id is still never read. Android has no such token.
-  - **To turn it off:** use the Apple Ads switch in the dashboard (Apps → your app →
-    Integrations), or pass a `collect` set without `AdtoCollection.appleSearchAdsToken`. A
-    `collect` set is exact, as before: it wins over the switch, so an app that already passes
-    one sees no change.
+  - **To turn it off:** use the Apple Ads switch in the dashboard (Integrations → Apple
+    Ads), or pass a `collect` set without `AdtoCollection.appleSearchAdsToken`. A `collect` set
+    is exact, as before: it wins over the switch, so an app that already passes one sees no
+    change.
   - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
     tracking, for analytics and developer advertising). The SDK's privacy manifest now
     declares it.
@@ -37,6 +42,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A store referrer or Apple Ads token sent after the registration could be lost.** An answer
+  without an install id, such as that of a Wi-Fi sign-in page, counted as AdTo's. The referrer or
+  token is now sent again at a later launch.
+- **The iOS privacy manifest did not list all that the SDK sends.** New in it: Coarse Location (the
+  place AdTo finds from the IP address; the SDK never asks for the location), Product Interaction,
+  Other Diagnostic Data and Other Data Types. Your app's events (Other Usage Data) are now marked as
+  linked to the user. The SDK sends nothing new, but compare your App Store privacy answers with
+  the list.
 - **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
   install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
   store referrer or Apple Ads token. Both are now tried again.

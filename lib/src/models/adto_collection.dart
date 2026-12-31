@@ -4,9 +4,8 @@
 /// collects: a value left out is never collected, whatever the dashboard
 /// says. Leave `collect` null for the defaults: [deviceTier] on,
 /// [appleSearchAdsToken], [pasteboard] and [oemReferrers] as set on the
-/// dashboard's Apps page (else the token on, the pasteboard read on iOS only,
-/// the OEM referrers on), and [adId] only when an `advertisingIdProvider` is
-/// given.
+/// dashboard (else the token on, the pasteboard read on iOS only, the OEM
+/// referrers on), and [adId] only when an `advertisingIdProvider` is given.
 ///
 /// Each value names the store disclosures it triggers; the full table is on
 /// https://docs.adto.app/sdk/device-data-and-privacy/.
@@ -29,7 +28,8 @@ enum AdtoCollection {
 
   /// The Apple Ads attribution token (AdServices, iOS 14.3+), which tells
   /// which Apple Ads campaign brought the install. On by default on iPhone,
-  /// off with the dashboard's Apple Ads switch or a `collect` set without it.
+  /// off with the dashboard's Apple Ads switch (Integrations → Apple Ads) or a
+  /// `collect` set without it.
   /// The switch takes effect once the SDK receives the setting; before then a
   /// token may be sent, which the server discards when the switch is off. To
   /// prevent it even on the first launch, pass a `collect` set without this.

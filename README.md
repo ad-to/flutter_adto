@@ -322,7 +322,7 @@ The SDK sends:
 - **The tapped link:** from the store on Android, or the copied link on iOS.
 - **The Apple Ads token (iPhone):** AdTo asks Apple with it which of your Apple Ads campaigns
   brought the install. It is on by default and shows no prompt. To turn it off, use the
-  **Apple Ads** switch in Dashboard → Apps → your app → Integrations, or pass a `collect` set
+  **Apple Ads** switch in Dashboard → Integrations → Apple Ads, or pass a `collect` set
   without `AdtoCollection.appleSearchAdsToken`. To prevent the SDK from reading or sending the
   token even on the first launch, pass that `collect` set: the dashboard switch takes effect once
   the SDK receives the setting. Before then, the SDK may send a token, which the server discards
