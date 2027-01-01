@@ -166,6 +166,10 @@ class AdtoAppInstallRequest {
   /// Apple Search Ads attribution token (AdServices), when enabled.
   final String? asaToken;
 
+  /// Where the app's Info.plist lets Apple send copies of its ad reports
+  /// (iOS): `adto`, `partial`, `other` or `none`. Never the address itself.
+  final String? appleAdReportsEndpoint;
+
   /// The advertising id (IDFA / GAID) from
   /// `AdtoConfig.advertisingIdProvider`; stored apart from the device tier.
   final String? adId;
@@ -229,6 +233,7 @@ class AdtoAppInstallRequest {
     this.installState,
     this.firstInstallTs,
     this.asaToken,
+    this.appleAdReportsEndpoint,
     this.adId,
     this.adTrackingLimited,
   });
@@ -305,6 +310,9 @@ class AdtoAppInstallRequest {
     if (installState != null) json['install_state'] = installState;
     if (firstInstallTs != null) json['first_install_ts'] = firstInstallTs;
     if (asaToken != null) json['asa_token'] = asaToken;
+    if (appleAdReportsEndpoint != null) {
+      json['apple_ad_reports_endpoint'] = appleAdReportsEndpoint;
+    }
     if (adId != null) json['ad_id'] = adId;
     if (adTrackingLimited != null) {
       json['ad_tracking_limited'] = adTrackingLimited;
@@ -372,6 +380,7 @@ class AdtoAppInstallRequest {
       installState: json['install_state'] as String?,
       firstInstallTs: (json['first_install_ts'] as num?)?.toInt(),
       asaToken: json['asa_token'] as String?,
+      appleAdReportsEndpoint: json['apple_ad_reports_endpoint'] as String?,
       adId: json['ad_id'] as String?,
       adTrackingLimited: json['ad_tracking_limited'] as bool?,
     );

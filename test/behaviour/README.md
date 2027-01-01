@@ -44,6 +44,7 @@ A case has `id`, `topic`, `about` (what must be true, in words), `source` (the t
 | `setup` | A name from `setups`. Without it the phone is empty: a first launch |
 | `files` | Files as in the step `files`, on top of the setup |
 | `answers`, `referrers` | As in the steps |
+| `info_plist` | What the app's Info.plist has under `NSAdvertisingAttributionReportEndpoint` and `AttributionCopyEndpoint`. A key that is not named is not there; without `info_plist` neither is. Only iOS has them |
 | `server_ahead` | How far the server's clock is ahead of the phone's (`"-5h"`: behind). Default: none |
 
 A length of time is a whole number and `ms`, `s`, `m`, `h` or `d`; only offsets can be negative.

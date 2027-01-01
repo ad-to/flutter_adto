@@ -64,6 +64,21 @@ void main() {
     );
   });
 
+  test("Apple's ad reports: on, and no address, unless the server says so", () {
+    final missing = AdtoSdkConfig.fromJson(const {'app_id': 'a'});
+    expect(missing.appleAdReports, isTrue);
+    expect(missing.appleAdReportsEndpoint, isNull);
+    final set = AdtoSdkConfig.fromJson(const {
+      'app_id': 'a',
+      'apple_ad_reports': false,
+      'apple_ad_reports_endpoint': 'https://adto.app',
+    });
+    for (final c in [set, AdtoSdkConfig.fromJson(set.toJson())]) {
+      expect(c.appleAdReports, isFalse);
+      expect(c.appleAdReportsEndpoint, 'https://adto.app');
+    }
+  });
+
   test(
     'a saved config survives a restart and is fresh for cache_seconds',
     () async {

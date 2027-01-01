@@ -340,6 +340,29 @@ You can turn each part off with `AdtoConfig.collect`, and `setEnabled(false)` st
 automatic collection. What to declare in the App Store and Play Store forms:
 [Device data and privacy](https://docs.adto.app/sdk/device-data-and-privacy/).
 
+## Apple's ad reports
+
+Apple can send you copies of the reports that ad networks get about your installs, from SKAdNetwork
+and AdAttributionKit. To have them sent to AdTo, add these lines to `ios/Runner/Info.plist`, at the
+top level:
+
+```xml
+<key>NSAdvertisingAttributionReportEndpoint</key>
+<string>https://adto.app</string>
+<key>AttributionCopyEndpoint</key>
+<string>https://adto.app</string>
+```
+
+- **Add both lines.** Each one is for another of Apple's two frameworks, so with one of them AdTo gets
+  only a part of the reports.
+- **Each key takes one address.** If another tool's address is there, replacing it stops the reports
+  to that tool.
+- **Apple sends nothing until the app has set its conversion value once.** This SDK does not do that
+  yet, so for now another SDK or your own code has to.
+- **The SDK can tell you when the lines are missing.** When you have begun the setup in the
+  dashboard, it prints what is missing once in each launch with `enableDebugLogging: true`, and
+  `diagnostics()` lists it.
+
 ## Testing
 
 Keep test installs out of your real numbers. In Dashboard → Settings → Test environment, create

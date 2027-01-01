@@ -178,6 +178,11 @@ void main() {
   test('the app settings', () {
     final c = AdtoSdkConfig.fromJson(fixture('sdk-config'));
     final json = fixture('sdk-config')..remove(r'$source');
-    expect(c.toJson(), json, reason: 'no field lost');
+    expect(c.toJson(), {
+      // For a sample from before these two.
+      'apple_ad_reports': true,
+      'apple_ad_reports_endpoint': null,
+      ...json,
+    }, reason: 'no field lost');
   });
 }

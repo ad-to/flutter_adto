@@ -18,6 +18,7 @@ import UIKit
  *    null (iOS 16+ alert; read off the main thread) · pasteboardChangeCount -> Int · clearPasteboard
  *    -> Bool
  *  - getUrlSchemes -> [String]
+ *  - getAdReportEndpoints -> { "<Info.plist key>": String }
  *  - Platform view `adto_paste_control` (UIPasteControl, iOS 16+), which
  *    delivers `onPasteControlUrl { url }` from native to Dart on this channel.
  *
@@ -58,6 +59,8 @@ public class AdtoIdentifiersPlugin: NSObject, FlutterPlugin {
       result(AdtoDevice.clearPasteboard())
     case "getUrlSchemes":
       result(AdtoDevice.urlSchemes())
+    case "getAdReportEndpoints":
+      result(AdtoDevice.adReportEndpoints())
     case "pasteboardChangeCount":
       result(AdtoDevice.pasteboardChangeCount())
     default:
