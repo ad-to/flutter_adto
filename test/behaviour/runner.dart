@@ -172,6 +172,7 @@ class _Run {
     _writeFiles(start['files'] as Json? ?? const {});
     _setAnswers(start['answers'] as Json? ?? const {});
     _setReferrers(start['referrers'] as Json? ?? file.referrers);
+    harness.adReportEndpoints = start['info_plist'] as Json? ?? const {};
     final ahead = start['server_ahead'] as String?;
     if (ahead != null) serverAhead = parseDuration(ahead);
   }

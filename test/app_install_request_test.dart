@@ -214,6 +214,7 @@ void main() {
       installState: 'install',
       firstInstallTs: 1760000020000,
       asaToken: 'AAAA==',
+      appleAdReportsEndpoint: 'other',
     );
     final json = withAll.toJson();
     expect(json['install_attempt_id'], '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b');
@@ -232,6 +233,7 @@ void main() {
     expect(json['install_state'], 'install');
     expect(json['first_install_ts'], 1760000020000);
     expect(json['asa_token'], 'AAAA==');
+    expect(json['apple_ad_reports_endpoint'], 'other');
 
     final minimal = const AdtoAppInstallRequest(os: 'ios').toJson();
     for (final key in [
@@ -251,6 +253,7 @@ void main() {
       'install_state',
       'first_install_ts',
       'asa_token',
+      'apple_ad_reports_endpoint',
     ]) {
       expect(minimal.containsKey(key), isFalse, reason: key);
     }
@@ -264,5 +267,6 @@ void main() {
     expect(roundtripped.referrerStore, 'google_play');
     expect(roundtripped.installState, 'install');
     expect(roundtripped.asaToken, 'AAAA==');
+    expect(roundtripped.appleAdReportsEndpoint, 'other');
   });
 }

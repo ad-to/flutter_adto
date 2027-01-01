@@ -31,6 +31,8 @@ import AdServices
  *    pasteboardChangeCount() — so the SDK clears only what it read.
  *    clearPasteboard() — after an AdTo link was credited.
  *  - urlSchemes() — Info.plist CFBundleURLTypes, for diagnostics().
+ *  - adReportEndpoints() — Info.plist, where Apple sends copies of its ad
+ *    reports. The address stays on the phone: the SDKs only say whose it is.
  *  - installDates() — see AdtoInstallDates.swift.
  *
  * Carrier identity, the WebView UA and Meta's referrer have no iOS source;
@@ -172,5 +174,14 @@ enum AdtoDevice {
   static func urlSchemes() -> [String] {
     let types = Bundle.main.infoDictionary?["CFBundleURLTypes"] as? [[String: Any]] ?? []
     return types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+  }
+
+  /// The texts under Apple's two keys for copies of ad reports: the first is
+  /// for SKAdNetwork, the second for AdAttributionKit. A key that is not
+  /// there, or has no text, is left out. Nil when there is no Info.plist.
+  static func adReportEndpoints() -> [String: String]? {
+    guard let info = Bundle.main.infoDictionary else { return nil }
+    let keys = ["NSAdvertisingAttributionReportEndpoint", "AttributionCopyEndpoint"]
+    return info.filter { keys.contains($0.key) }.compactMapValues { $0 as? String }
   }
 }

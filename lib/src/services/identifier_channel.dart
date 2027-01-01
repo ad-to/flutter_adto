@@ -34,6 +34,7 @@ import 'package:flutter/services.dart';
 ///    keychainFirstInstall?, keychainLatestInstall? } (iOS, ms)
 ///  - excludeFromBackup({path}) → bool (iOS)
 ///  - getAttributionToken → String? (iOS 14.3+, AdServices)
+///  - getAdReportEndpoints → `{ "<Info.plist key>": String }` (iOS)
 ///  - native → Dart: onPasteControlUrl({url}) from the UIPasteControl view.
 ///
 /// Every call returns null/false on unsupported platforms, on
@@ -275,6 +276,19 @@ class IdentifierChannel {
       ((await _invoke<List<Object?>>('getUrlSchemes')) ?? const [])
           .whereType<String>()
           .toList();
+
+  /// iOS: the texts under Apple's two Info.plist keys for copies of ad
+  /// reports; a key that is not there is left out. Null when they could not
+  /// be read.
+  Future<Map<String, String>?> getAdReportEndpoints() async {
+    final raw = await _invoke<Map<Object?, Object?>>('getAdReportEndpoints');
+    if (raw == null) return null;
+    return {
+      for (final e in raw.entries)
+        if (e.key is String && e.value is String)
+          e.key as String: e.value as String,
+    };
+  }
 
   /// Android 12+: App Links verification state per declared host:
   /// `verified`, `none` (not verified), `selected` (user-approved) or another

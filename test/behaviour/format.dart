@@ -231,6 +231,11 @@ final _referrers = _object(
   need: {'stores'},
 );
 
+final _infoPlist = _object({
+  'NSAdvertisingAttributionReportEndpoint': _string,
+  'AttributionCopyEndpoint': _string,
+});
+
 final _clicks = _list(_click);
 final _click = _object({
   'url': _string,
@@ -398,6 +403,7 @@ void _checkFile(Json json) {
               'answers': _answers,
               'referrers': _referrers,
               'server_ahead': _offset,
+              'info_plist': _infoPlist,
             }),
             'steps': _list(_step),
           },

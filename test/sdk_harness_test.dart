@@ -59,6 +59,13 @@ class Harness {
   /// What the native getDeviceId answers (null: nothing).
   String? deviceId;
 
+  /// What the native getAdReportEndpoints answers: Apple's two Info.plist
+  /// keys for copies of ad reports (null: no such method). [adReportReads]
+  /// counts the reads; with [adReportHold] one answers only once it completes.
+  Map<String, Object?>? adReportEndpoints;
+  Completer<void>? adReportHold;
+  int adReportReads = 0;
+
   /// What the native getInstallReferrers answers (null: no reader), how
   /// often it was asked, and when set, what the answer waits for.
   Map<String, Object?>? installReferrers;
@@ -161,6 +168,10 @@ class Harness {
           return attributionToken;
         case 'getInstallDates':
           return installDates;
+        case 'getAdReportEndpoints':
+          adReportReads++;
+          await adReportHold?.future;
+          return adReportEndpoints;
         case 'pasteboardChangeCount':
           return pasteboardChangeCount;
         case 'pasteboardHasUrl':
