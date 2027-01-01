@@ -37,6 +37,9 @@ jobs:
       # below covers it too).
       - run: flutter pub get
         working-directory: packages/flutter_adto_adid
+      # The analyzer reads the shop example too, which has packages of its own.
+      - run: flutter pub get
+        working-directory: example_shop
       - run: dart format --output=none --set-exit-if-changed lib test tool example/lib packages/flutter_adto_adid/lib packages/flutter_adto_adid/test
       - run: flutter analyze
       # Includes test/version_test.dart: pubspec, version.dart, podspec,

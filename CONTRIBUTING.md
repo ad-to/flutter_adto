@@ -23,7 +23,7 @@ change to the surface.
 CI runs these on every push and pull request; run them before you open one.
 
 ```bash
-dart format --output=none --set-exit-if-changed lib test tool example/lib
+dart format --output=none --set-exit-if-changed lib test tool example/lib example_shop/lib
 flutter analyze
 flutter test
 flutter pub publish --dry-run

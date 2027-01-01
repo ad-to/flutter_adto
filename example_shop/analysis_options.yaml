@@ -1,0 +1,12 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+  errors:
+    # Flutter 3.47 moved Material to package:material_ui. The example keeps
+    # package:flutter/material.dart so it runs on every Flutter the SDK
+    # supports (3.29 and newer).
+    deprecated_member_use: ignore

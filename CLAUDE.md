@@ -7,7 +7,7 @@ contract are in `ad-to/adto` (`docs/API_CONTRACT.md`).
 ## Commands
 
 ```bash
-dart format --output=none --set-exit-if-changed lib test tool example/lib
+dart format --output=none --set-exit-if-changed lib test tool example/lib example_shop/lib
 flutter analyze
 flutter test
 flutter pub publish --dry-run

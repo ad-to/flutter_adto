@@ -1,0 +1,24 @@
+name: shop
+description: "Shop, the flutter_adto product-sharing example."
+publish_to: "none"
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.7.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_adto:
+    path: ../
+  # The system share sheet.
+  share_plus: ^13.3.1
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
