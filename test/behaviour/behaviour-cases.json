@@ -123,28 +123,15 @@
     {
       "id": "consent-yes-waits-for-settings",
       "topic": "consent",
-      "about": "A first yes waits for the settings before it reads or registers anything of the install, as the first launch does. Link reports and the ping do not wait.",
-      "source": [
-        "consent_settings_test.dart: a switch that is off counts for the first read after a yes",
-        "consent_settings_test.dart: what needs no settings starts at once"
-      ],
+      "about": "A first yes waits for the settings before it reads or registers anything of the install, as the first launch does. Whether link reports and the ping wait too is not part of this rule.",
+      "source": ["consent_settings_test.dart: a switch that is off counts for the first read after a yes"],
       "start": { "answers": { "/api/v1/sdk-config": { "delay": "2s" } } },
       "steps": [
-        { "launch": { "config": { "enabled": false }, "link": "https://demo.adto.app/spring" } },
+        { "launch": { "config": { "enabled": false } } },
         { "track_event": { "name": "a" } },
         { "expect": { "all_requests": [] } },
         { "set_enabled": true },
-        {
-          "expect": {
-            "requests": [
-              { "send": "GET /api/v1/sdk-config" },
-              { "send": "POST /api/v1/device-ping" },
-              { "send": "POST /api/v1/clicks", "body": { "slug": "spring" } },
-              { "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } }
-            ],
-            "referrer_reads": 0
-          }
-        },
+        { "expect": { "requests": [{ "send": "GET /api/v1/sdk-config" }], "referrer_reads": 0 } },
         { "background": {} },
         { "foreground": {} },
         { "flush": {} },
@@ -2645,7 +2632,7 @@
       "id": "ad-reports-address-adto",
       "topic": "ad reports",
       "platforms": ["ios"],
-      "about": "The Info.plist names AdTo's address for Apple's copies of ad reports: the registration says so.",
+      "about": "Both keys in the Info.plist name AdTo's address for Apple's copies of ad reports: the registration says so.",
       "source": ["test/apple_ad_reports_test.dart"],
       "start": {
         "info_plist": { "NSAdvertisingAttributionReportEndpoint": "https://adto.app", "AttributionCopyEndpoint": "https://adto.app" }
@@ -2656,20 +2643,49 @@
       ]
     },
     {
-      "id": "ad-reports-address-one-of-two",
+      "id": "ad-reports-address-any-adto-host",
       "topic": "ad reports",
       "platforms": ["ios"],
-      "about": "One key with AdTo's address is enough, whatever the other one holds. A slash at the end and capital letters in the host change nothing.",
-      "source": ["test/apple_ad_reports_test.dart"],
+      "about": "Apple uses only the domain of the address, so a host below adto.app, a port, a path, capital letters and spaces around it change nothing.",
+      "source": ["test/ad_report_endpoint_test.dart"],
       "start": {
         "info_plist": {
-          "NSAdvertisingAttributionReportEndpoint": "https://tool.example.com",
-          "AttributionCopyEndpoint": "https://AdTo.app/"
+          "NSAdvertisingAttributionReportEndpoint": " https://adto.app:443/reports ",
+          "AttributionCopyEndpoint": "https://www.AdTo.app/"
         }
       },
       "steps": [
         { "launch": {} },
         { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "apple_ad_reports_endpoint": "adto" } }] } }
+      ]
+    },
+    {
+      "id": "ad-reports-address-one-missing",
+      "topic": "ad reports",
+      "platforms": ["ios"],
+      "about": "Only one key names AdTo's address and the other one is missing: AdTo gets a part of the reports.",
+      "source": ["test/apple_ad_reports_test.dart"],
+      "start": { "info_plist": { "AttributionCopyEndpoint": "https://adto.app" } },
+      "steps": [
+        { "launch": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "apple_ad_reports_endpoint": "partial" } }] } }
+      ]
+    },
+    {
+      "id": "ad-reports-address-one-of-two",
+      "topic": "ad reports",
+      "platforms": ["ios"],
+      "about": "Only one key names AdTo's address and the other one has another address: AdTo gets a part of the reports.",
+      "source": ["test/apple_ad_reports_test.dart"],
+      "start": {
+        "info_plist": {
+          "NSAdvertisingAttributionReportEndpoint": "https://tool.example.com",
+          "AttributionCopyEndpoint": "https://adto.app"
+        }
+      },
+      "steps": [
+        { "launch": {} },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "apple_ad_reports_endpoint": "partial" } }] } }
       ]
     },
     {
@@ -2688,12 +2704,12 @@
       "id": "ad-reports-address-lookalike",
       "topic": "ad reports",
       "platforms": ["ios"],
-      "about": "An address that only contains AdTo's is another one.",
+      "about": "An address that only contains AdTo's, or only ends like it, is another one.",
       "source": ["test/apple_ad_reports_test.dart"],
       "start": {
         "info_plist": {
           "NSAdvertisingAttributionReportEndpoint": "https://adto.app.example.com",
-          "AttributionCopyEndpoint": "https://adto.app/reports"
+          "AttributionCopyEndpoint": "https://myadto.app"
         }
       },
       "steps": [

@@ -12,11 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **A hint when the lines for Apple's ad reports are missing (iOS).** Apple can send AdTo copies of the
   reports that ad networks get about your installs, when the app's `Info.plist` names AdTo's address.
   For an account that has begun this setup, the SDK now prints once in each launch which lines to
-  paste into `ios/Runner/Info.plist`, or that another tool gets the reports. It does so with
+  paste into `ios/Runner/Info.plist`, or that another tool gets reports. It does so with
   `enableDebugLogging` only. `diagnostics()` has the same text in its warnings. The README has
   [the lines](README.md#apples-ad-reports).
 - The registration of an install says whether the lines are there, in the new field
-  `apple_ad_reports_endpoint` (iOS): `adto`, `other` or `none`. Another address is never sent.
+  `apple_ad_reports_endpoint` (iOS): `adto` (both lines), `partial` (one of the two), `other` or
+  `none`. Another address is never sent.
 - `AdtoSdkConfig.appleAdReports` and `AdtoSdkConfig.appleAdReportsEndpoint`, also in
   `diagnostics().serverConfig`.
 

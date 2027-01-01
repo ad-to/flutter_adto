@@ -6,6 +6,7 @@ import 'package:flutter_adto/flutter_adto.dart';
 import 'package:flutter_adto/src/adto_impl.dart';
 import 'package:flutter_adto/src/services/sdk_config_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 
 import 'sdk_harness_test.dart' show Harness, config;
 
@@ -22,6 +23,12 @@ void main() {
   const foreign = {
     'NSAdvertisingAttributionReportEndpoint': 'https://tool.example.com',
   };
+  const skAdNetworkLine = '''
+<key>NSAdvertisingAttributionReportEndpoint</key>
+<string>https://adto.app</string>''';
+  const adAttributionKitLine = '''
+<key>AttributionCopyEndpoint</key>
+<string>https://adto.app</string>''';
   const lines = '''
 <key>NSAdvertisingAttributionReportEndpoint</key>
 <string>https://adto.app</string>
@@ -97,6 +104,8 @@ void main() {
   group('the install', () {
     for (final (keys, word) in [
       (adto, 'adto'),
+      ({...adto, ...foreign}, 'partial'),
+      ({'AttributionCopyEndpoint': 'https://adto.app'}, 'partial'),
       (foreign, 'other'),
       (<String, Object?>{}, 'none'),
     ]) {
@@ -176,10 +185,56 @@ void main() {
       },
     );
 
-    test('is not there when one key has the address of AdTo', () async {
+    for (final (keys, line, name, no) in [
+      (
+        {'AttributionCopyEndpoint': 'https://adto.app'},
+        skAdNetworkLine,
+        'NSAdvertisingAttributionReportEndpoint',
+        'AttributionCopyEndpoint',
+      ),
+      (
+        {
+          'NSAdvertisingAttributionReportEndpoint': 'https://adto.app',
+          'AttributionCopyEndpoint': ' ',
+        },
+        adAttributionKitLine,
+        'AttributionCopyEndpoint',
+        'NSAdvertisingAttributionReportEndpoint',
+      ),
+    ]) {
+      test('has only the line that is missing: $name', () async {
+        h.adReportEndpoints = keys;
+        h.responses[settings] = answer(wanted);
+        await launch();
+        expect(hints(), hasLength(1));
+        expect(hints().single, contains('only in part'));
+        expect(hints().single, contains('\n$line\n'));
+        expect(hints().single, isNot(contains(no)));
+        expect(hints().single, contains('ios/Runner/Info.plist'));
+        expect(hints().single, contains('dashboard'));
+        expect(hints().single, isNot(contains('tool')));
+        expect((await FlutterAdto().diagnostics()).warnings, hints());
+      });
+    }
+
+    test('says who gets the other part, and how to change that', () async {
+      h.adReportEndpoints = {...adto, ...foreign};
+      h.responses[settings] = answer(wanted);
+      await launch();
+      expect(hints(), hasLength(1));
+      expect(hints().single, contains('only in part'));
+      expect(hints().single, contains('another tool gets these reports'));
+      expect(hints().single, contains("stops that tool's reports"));
+      expect(hints().single, contains('\n$skAdNetworkLine\n'));
+      expect(hints().single, isNot(contains('AttributionCopyEndpoint')));
+      expect(hints().single, contains('dashboard'));
+      expect(printed.join(), isNot(contains('tool.example.com')));
+    });
+
+    test('is not there when both keys have the address of AdTo', () async {
       h.adReportEndpoints = {
-        ...foreign,
-        'AttributionCopyEndpoint': 'https://adto.app/',
+        ...adto,
+        'AttributionCopyEndpoint': 'https://www.adto.app/',
       };
       h.responses[settings] = answer(wanted);
       await launch();
@@ -246,6 +301,24 @@ void main() {
       cached(wanted, age: const Duration(hours: 2));
       h.responses[settings] = answer({'apple_ad_reports_endpoint': null});
       await launch();
+      expect(hints(), isEmpty);
+    });
+
+    test('is not there for an answer that comes after a no', () async {
+      // Old settings: the start does not wait for the new ones.
+      cached({}, age: const Duration(hours: 2));
+      final asked = Completer<http.Response?>();
+      h.answer = (r) async => r.url.path == settings ? asked.future : null;
+      await launch();
+      await heard(() => FlutterAdto().setEnabled(false));
+      asked.complete(
+        http.Response(
+          answer(wanted),
+          200,
+          headers: {'content-type': 'application/json', 'x-request-id': 'r'},
+        ),
+      );
+      await heard(h.settle);
       expect(hints(), isEmpty);
     });
 

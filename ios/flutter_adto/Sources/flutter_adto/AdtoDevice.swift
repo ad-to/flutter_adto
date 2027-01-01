@@ -178,10 +178,11 @@ enum AdtoDevice {
 
   /// The texts under Apple's two keys for copies of ad reports: the first is
   /// for SKAdNetwork, the second for AdAttributionKit. A key that is not
-  /// there, or has no text, is left out. Nil when there is no Info.plist.
+  /// there is left out. One with a number or a list has an address that is not
+  /// AdTo's, so it is not missing. Nil when there is no Info.plist.
   static func adReportEndpoints() -> [String: String]? {
     guard let info = Bundle.main.infoDictionary else { return nil }
     let keys = ["NSAdvertisingAttributionReportEndpoint", "AttributionCopyEndpoint"]
-    return info.filter { keys.contains($0.key) }.compactMapValues { $0 as? String }
+    return info.filter { keys.contains($0.key) }.mapValues { $0 as? String ?? "not a text" }
   }
 }

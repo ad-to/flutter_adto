@@ -167,7 +167,7 @@ class AdtoAppInstallRequest {
   final String? asaToken;
 
   /// Where the app's Info.plist lets Apple send copies of its ad reports
-  /// (iOS): `adto`, `other` or `none`. Never the address itself.
+  /// (iOS): `adto`, `partial`, `other` or `none`. Never the address itself.
   final String? appleAdReportsEndpoint;
 
   /// The advertising id (IDFA / GAID) from

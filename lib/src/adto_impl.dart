@@ -1222,15 +1222,14 @@ final class FlutterAdtoImpl implements FlutterAdto {
     }
   }
 
-  /// Where the Info.plist lets Apple send copies of its ad reports. Null on
-  /// Android, and when it could not be read.
-  Future<AdReportEndpoint?> _readAdReportEndpoint() async {
+  /// What the Info.plist has for Apple's copies of its ad reports, see
+  /// [AdReportEndpoint]. Null on Android, and when it could not be read.
+  Future<Map<String, String>?> _readAdReportEndpoints() async {
     if (!_isIOS) return null;
-    final keys = await _guard(
+    return _guard(
       _identifierChannel.getAdReportEndpoints,
       timeout: _infoPlistTimeout,
     );
-    return keys == null ? null : AdReportEndpoint.of(keys);
   }
 
   /// What is missing for Apple's ad reports, for an account that has begun
@@ -1238,7 +1237,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
   Future<String?> _adReportsHint(AdtoSdkConfig? server) async {
     if (server == null || !server.appleAdReports) return null;
     if (server.appleAdReportsEndpoint?.trim().isEmpty ?? true) return null;
-    return (await _readAdReportEndpoint())?.hint;
+    final keys = await _readAdReportEndpoints();
+    return keys == null ? null : AdReportEndpoint.hint(keys);
   }
 
   /// Logs [_adReportsHint], for settings that are new in this launch. Nobody
@@ -2294,7 +2294,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
             ? Future.value((read: null, late: null))
             : (_clipboardRead ??= _readClipboardAdToUrl(generation));
     final adIdFuture = _readAdvertisingId(config);
-    final adReportEndpointFuture = _readAdReportEndpoint();
+    final adReportEndpointsFuture = _readAdReportEndpoints();
     // Decided once for the try: a refresh of the settings meanwhile can take
     // the token away (below), never ask for one that was not read.
     final wantsAsa = _wantsAppleAdsToken(config);
@@ -2314,7 +2314,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
     final clipboard = await clipboardFuture;
     final asaToken = await asaFuture;
     final adId = await adIdFuture;
-    final adReportEndpoint = await adReportEndpointFuture;
+    final adReportEndpoints = await adReportEndpointsFuture;
     // Read after the awaits: iOS delivers these settings once the first
     // view appears, which can be after initialize() starts.
     final settings =
@@ -2416,7 +2416,10 @@ final class FlutterAdtoImpl implements FlutterAdto {
       installState: state.recoveredFrom != null ? 'reinstall' : installState,
       firstInstallTs: firstInstallTs,
       asaToken: asaToSend(),
-      appleAdReportsEndpoint: adReportEndpoint?.name,
+      appleAdReportsEndpoint:
+          adReportEndpoints == null
+              ? null
+              : AdReportEndpoint.of(adReportEndpoints).name,
       metadata: {
         'flutter_plugin_version': packageVersion,
         'dart_version': deviceInfo['dart_version'],
