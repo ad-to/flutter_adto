@@ -564,7 +564,7 @@ void main() {
         expect(await queue.readAsString(), leftover, reason: 'still locked');
         _LockableFile.locked = false;
         await comeBack();
-        await h.settle();
+        await h.until(() => queue.readAsStringSync().isEmpty);
         expect(await queue.readAsString(), isEmpty);
         await expectSilent();
         expect(SdkStateStore().unreadable, isFalse);
@@ -600,7 +600,8 @@ void main() {
         final logout = FlutterAdto().logout();
         read.complete();
         await logout;
-        await h.settle();
+        // The marker goes last, after the state is written.
+        await h.until(() => !marker().existsSync());
         expect(SdkStateStore().unreadable, isFalse);
         expect(SdkStateStore().customerId, isNull);
         expect(await state.readAsString(), isNot(contains('old-customer')));
@@ -1017,7 +1018,7 @@ void main() {
         final binding = TestWidgetsFlutterBinding.instance;
         binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-        await h.settle();
+        await h.until(() => queue.readAsStringSync().isEmpty);
         expect(SdkStateStore().unreadable, isFalse);
         expect(await queue.readAsString(), isEmpty);
         await expectSilent();

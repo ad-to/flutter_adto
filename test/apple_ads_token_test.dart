@@ -637,6 +637,28 @@ void main() {
       expect(savedInstall()['asa_claimed'], isTrue);
     });
 
+    test('without an install id does not settle a late token', () async {
+      for (final answer in ['{"ok":true}', '{"install_id":" "}']) {
+        saved('tracked', {'asa_owed': true});
+        h.answer =
+            (r) async =>
+                r.url.path.endsWith('/claim')
+                    ? http.Response(answer, 200, headers: server)
+                    : null;
+        await launch();
+        expect(claims(), hasLength(1), reason: answer);
+        expect(savedInstall()['asa_owed'], isTrue, reason: answer);
+        expect(savedInstall()['asa_claimed'], isFalse, reason: answer);
+        h.answer = null;
+        await h.relaunch();
+        await launch();
+        await claimed();
+        expect(claims(), hasLength(1), reason: answer);
+        expect(savedInstall().containsKey('asa_owed'), isFalse);
+        await h.relaunch();
+      }
+    });
+
     test('a 404 settles a late token only when the server sent it', () async {
       saved('tracked', {'asa_owed': true});
       var headers = const <String, String>{};

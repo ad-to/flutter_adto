@@ -228,11 +228,17 @@ final class FlutterAdtoImpl implements FlutterAdto {
   }
 
   /// The advertising id from the host's provider, or null. A limited
-  /// id is never sent; only the limited flag is.
+  /// id is never sent; only the limited flag is. A blank id or one of zeros is
+  /// what a platform gives when the user allows none, so it counts as limited.
   Future<AdtoAdvertisingId?> _readAdvertisingId(AdtoConfig config) async {
     final provider = config.advertisingIdProvider;
     if (provider == null || !config.collectsAdId) return null;
-    return _guard(provider);
+    final read = await _guard(provider);
+    final id = read?.id?.trim();
+    if (read == null || id == null) return read;
+    return RegExp(r'^[0-]*$').hasMatch(id)
+        ? const AdtoAdvertisingId(limited: true)
+        : AdtoAdvertisingId(id: id, limited: read.limited);
   }
 
   /// One random id per process, stamped on every event.
@@ -1156,7 +1162,20 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// request itself keeps its full budget: a cold connection that needs a
   /// few seconds still fills the cache for this and every later launch,
   /// instead of being cut off and retried from scratch each time.
-  Future<void> _loadSdkConfig() async {
+  ///
+  /// An install try that starts meanwhile waits too ([_runInstallTry]).
+  Future<void> _loadSdkConfig() {
+    late final Future<void> load;
+    load = _readSdkConfig().whenComplete(() {
+      if (identical(_settingsLoad, load)) _settingsLoad = null;
+    });
+    return _settingsLoad = load;
+  }
+
+  /// The newest [_loadSdkConfig] under way.
+  Future<void>? _settingsLoad;
+
+  Future<void> _readSdkConfig() async {
     final cached = await _sdkConfig.load();
     // Collection off: the cached settings only, no request.
     if (!_sdkState.enabled || _sdkConfig.isFresh()) return;
@@ -1750,7 +1769,15 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// or when another try's claim runs out.
   Future<void> _runInstallTry() async {
     final generation = _consentGeneration;
-    final run = await _trackAppInstallOnce(generation);
+    // The dashboard's settings decide what the try reads, so it waits for them
+    // wherever it was started from. After a no it does not begin: a try that
+    // read nothing must not count as the install's first.
+    await _settingsLoad;
+    if (_config == null || !identical(_instance, this)) return;
+    final run =
+        _canSend(generation)
+            ? await _trackAppInstallOnce(generation)
+            : const _InstallRun.failed('interrupted');
     // Disposed or replaced while the try ran: nothing follows it.
     if (_config == null || !identical(_instance, this)) return;
     if (!_canSend(generation) && run.kind != _InstallRunKind.settled) {
@@ -2399,13 +2426,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
         final result = AdtoAppInstallResponse.fromJson(
           json as Map<String, dynamic>,
         );
-        // The server always names the install. Another answer is from something
-        // in between, like a page that is not JSON.
-        if (result.installId?.trim().isNotEmpty != true) {
-          throw AdtoError.networkError(
-            'Network error: the answer names no install',
-          );
-        }
+        _checkNamesInstall(result);
         return result;
       } on AdtoError catch (e) {
         last = e;
@@ -2433,6 +2454,16 @@ final class FlutterAdtoImpl implements FlutterAdto {
     throw last ?? AdtoError.networkError('Failed to log app install');
   }
 
+  /// The server always names the install, also when it answers a claim. Another
+  /// answer is from something in between, like a proxy or a gateway.
+  static void _checkNamesInstall(AdtoAppInstallResponse answer) {
+    if (answer.installId?.trim().isNotEmpty != true) {
+      throw AdtoError.networkError(
+        'Network error: the answer names no install',
+      );
+    }
+  }
+
   // ---- late claims ---------------------------------------------
 
   /// `POST /api/v1/app-installs/:id/claim`: a deterministic signal that
@@ -2440,8 +2471,9 @@ final class FlutterAdtoImpl implements FlutterAdto {
   /// verdict when the signal names a click (or synthesizes one from a
   /// self-describing referrer); an `upgraded` verdict is re-emitted on
   /// [onAppInstalled]. Returns null on the server's 404 (unknown install —
-  /// nothing left to upgrade; callers stop retrying), rethrows other failures,
-  /// also a 404 without the server's request id: something in between sent it.
+  /// nothing left to upgrade; callers stop retrying), rethrows other failures.
+  /// A 404 without the server's request id and a 2xx without an install id are
+  /// failures too: something in between sent them.
   Future<AdtoAppInstallResponse?> _claim(
     String installId,
     Map<String, dynamic> body, {
@@ -2461,6 +2493,7 @@ final class FlutterAdtoImpl implements FlutterAdto {
       final verdict = AdtoAppInstallResponse.fromJson(
         json as Map<String, dynamic>,
       );
+      _checkNamesInstall(verdict);
       _log(
         'Install claim (${body['claim_source']}): ${verdict.claim} ${verdict.claimReason ?? ''}',
       );
@@ -3222,7 +3255,8 @@ final class FlutterAdtoImpl implements FlutterAdto {
     _eventQueue.start(sender: _postEventsBatch);
     unawaited(_eventQueue.flush());
     unawaited(_loadSdkConfig());
-    // A launch that started disabled never registered the install: do it now.
+    // A launch that started disabled never registered the install: do it now,
+    // once those settings are there.
     unawaited(
       _trackAppInstallIfNeeded().catchError((Object e) {
         _log('Install registration after setEnabled(true) failed: $e');

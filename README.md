@@ -31,7 +31,7 @@ With [AdTo](https://adto.app/?utm_source=flutter_adto&utm_medium=readme) you mak
 
 ```yaml
 dependencies:
-  flutter_adto: ^1.5.2
+  flutter_adto: ^1.5.3
 ```
 
 You need Flutter 3.29 or newer, iOS 15+ and Android 7+ (API 24).
@@ -226,7 +226,9 @@ await adto.setEnabled(true);
 Before the first answer, `enabled: false` queues events (including `identify`) on disk
 and holds the last 10 link reports in memory for this process. If the user agrees,
 `setEnabled(true)` sends the held reports and events. The queue drops events older
-than seven days when it flushes.
+than seven days when it flushes. The first time, the install waits up to 2.5 seconds for
+your dashboard settings, so a pasteboard or Apple Ads switch that is off there counts.
+If they do not arrive in that time, the defaults apply; pass a `collect` set to be sure.
 
 **If the user declines or withdraws consent, call `await adto.setEnabled(false)`.**
 Collection stops immediately. The SDK saves the denial before clearing queued events
@@ -322,7 +324,7 @@ The SDK sends:
 - **The tapped link:** from the store on Android, or the copied link on iOS.
 - **The Apple Ads token (iPhone):** AdTo asks Apple with it which of your Apple Ads campaigns
   brought the install. It is on by default and shows no prompt. To turn it off, use the
-  **Apple Ads** switch in Dashboard → Apps → your app → Integrations, or pass a `collect` set
+  **Apple Ads** switch in Dashboard → Integrations → Apple Ads, or pass a `collect` set
   without `AdtoCollection.appleSearchAdsToken`. To prevent the SDK from reading or sending the
   token even on the first launch, pass that `collect` set: the dashboard switch takes effect once
   the SDK receives the setting. Before then, the SDK may send a token, which the server discards

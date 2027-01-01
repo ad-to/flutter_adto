@@ -5,20 +5,26 @@ All notable changes to flutter_adto are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.3] - 2027-01-01
+
+**Read this before you update an iPhone app: the Apple Ads token is now on by default.** While it
+is on, your App Store privacy answers need **Advertising Data**. To keep it off, use the Apple Ads
+switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set without
+`AdtoCollection.appleSearchAdsToken`. An app that already passes a `collect` set sees no change.
 
 ### Changed
 
 - **The Apple Ads token is now on by default on iPhone**, so the dashboard shows which Apple Ads
   campaign brought an install without a change in your code. The user sees no prompt, and the
   advertising id is still never read. Android has no such token.
-  - **To turn it off:** use the Apple Ads switch in the dashboard (Apps → your app →
-    Integrations), or pass a `collect` set without `AdtoCollection.appleSearchAdsToken`. A
-    `collect` set is exact, as before: it wins over the switch, so an app that already passes
-    one sees no change.
-  - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
-    tracking, for analytics and developer advertising). The SDK's privacy manifest now
-    declares it.
+  - **To turn it off:** use the Apple Ads switch in the dashboard (Integrations → Apple
+    Ads), or pass a `collect` set without `AdtoCollection.appleSearchAdsToken`. A `collect` set
+    is exact, as before: it wins over the switch, so an app that already passes one sees no
+    change.
+  - **App Store privacy answers:** include Advertising Data (linked to the user, for analytics
+    and developer advertising). The SDK's privacy manifest now declares it. The SDK itself uses
+    none of it for tracking. If you connect an ad network in the dashboard, check your App Store
+    answers for that too.
   - **On the first launch:** to prevent the SDK from reading or sending the token even then, pass
     `collect` without `AdtoCollection.appleSearchAdsToken`. The dashboard switch takes effect once the SDK
     receives the setting. Before then, the SDK may send a token, which the server discards when the
@@ -37,6 +43,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The dashboard's pasteboard and Apple Ads switches did not count at the first
+  `setEnabled(true)`.** An app that starts with `enabled: false` read the pasteboard and the Apple
+  Ads token before it had the dashboard's settings, so with the pasteboard switched off there an
+  iPhone could still show the paste question. The install now waits for the settings, for at most
+  2.5 seconds and only when none are saved, as a start with collection on does. `setEnabled` itself
+  does not wait. For these two switches an app that passes a `collect` set was not affected. The
+  Facebook App ID from the dashboard now counts for that registration too: on Android it went out
+  without Meta's install referrer.
+- **A blank advertising id or one of zeros was sent as a real one** when it came from an app's own
+  `advertisingIdProvider`. It now counts as limited: the install carries `ad_tracking_limited: true`
+  and no id. `flutter_adto_adid` already did this.
+- **A store referrer or Apple Ads token sent after the registration could be lost.** An answer
+  without an install id, such as a JSON answer from a proxy or gateway on the way, counted as
+  AdTo's. The referrer or token is now sent again at a later launch.
+- **The iOS privacy manifest did not list all that the SDK sends.** New in it: Coarse Location (the
+  place AdTo finds from the IP address; the SDK never asks for the location), Product Interaction,
+  Other Diagnostic Data and Other Data Types. Your app's events (Other Usage Data) are now marked as
+  linked to the user. Device ID and User ID now also name App Functionality. The SDK sends nothing
+  new, but compare your App Store privacy answers with the list.
 - **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
   install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
   store referrer or Apple Ads token. Both are now tried again.

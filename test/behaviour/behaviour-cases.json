@@ -121,6 +121,169 @@
       ]
     },
     {
+      "id": "consent-yes-waits-for-settings",
+      "topic": "consent",
+      "about": "A first yes waits for the settings before it reads or registers anything of the install, as the first launch does. Link reports and the ping do not wait.",
+      "source": [
+        "consent_settings_test.dart: a switch that is off counts for the first read after a yes",
+        "consent_settings_test.dart: what needs no settings starts at once"
+      ],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "2s" } } },
+      "steps": [
+        { "launch": { "config": { "enabled": false }, "link": "https://demo.adto.app/spring" } },
+        { "track_event": { "name": "a" } },
+        { "expect": { "all_requests": [] } },
+        { "set_enabled": true },
+        {
+          "expect": {
+            "requests": [
+              { "send": "GET /api/v1/sdk-config" },
+              { "send": "POST /api/v1/device-ping" },
+              { "send": "POST /api/v1/clicks", "body": { "slug": "spring" } },
+              { "send": "POST /api/v1/app-opens", "body": { "slug": "spring" } }
+            ],
+            "referrer_reads": 0
+          }
+        },
+        { "background": {} },
+        { "foreground": {} },
+        { "flush": {} },
+        { "wait": "1s" },
+        { "expect": { "requests": [], "referrer_reads": 0, "files": { ".adto_install.json": { "$absent": true } } } },
+        { "wait": "1s" },
+        {
+          "expect": {
+            "requests": [
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } },
+              {
+                "send": "POST /api/v1/events",
+                "body": { "install_id": "00000002-0000-4000-8000-000000000000", "events": [{ "event_name": "a" }] }
+              }
+            ]
+          }
+        },
+        { "wait": "5m" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "consent-yes-slow-settings",
+      "topic": "consent",
+      "about": "A first yes waits up to 2.5 seconds for the settings, then registers without them. A later answer is still kept.",
+      "source": ["consent_settings_test.dart: without an answer it registers after 2.5 seconds"],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "4s" } } },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "set_enabled": true },
+        { "wait": "2s" },
+        { "expect": { "requests": [] } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } },
+        { "wait": "2s" },
+        { "expect": { "requests": [], "files": { ".adto_sdk_config.json": { "config": { "username": "demo" } } } } }
+      ]
+    },
+    {
+      "id": "consent-yes-settings-offline",
+      "topic": "consent",
+      "about": "When the settings cannot be fetched after a first yes, the install is registered without them at once.",
+      "source": ["consent_settings_test.dart: without a connection it does not wait"],
+      "start": { "answers": { "/api/v1/sdk-config": { "offline": true } } },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "set_enabled": true },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } }
+      ]
+    },
+    {
+      "id": "consent-yes-saved-settings",
+      "topic": "consent",
+      "about": "With settings saved, also old ones, a yes registers the install at once and asks for new ones beside it.",
+      "source": ["consent_settings_test.dart: saved settings count at once, also old ones"],
+      "start": {
+        "files": {
+          ".adto_sdk_config.json": {
+            "fetched_at": { "$time": "-3d" },
+            "config": { "app_id": "app-1", "username": "demo", "environment": "live", "cache_seconds": 3600 }
+          }
+        },
+        "answers": { "/api/v1/sdk-config": { "delay": "2s" } }
+      },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "expect": { "all_requests": [] } },
+        { "set_enabled": true },
+        {
+          "expect": {
+            "requests": [
+              { "send": "GET /api/v1/sdk-config" },
+              { "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-no-while-a-yes-waits",
+      "topic": "consent",
+      "about": "A no while a first yes waits for the settings: nothing is read, registered or saved. The next yes waits for its own answer, and its try is the first.",
+      "source": ["consent_settings_test.dart: a no while it waits: nothing is read, sent or used up"],
+      "start": { "answers": { "/api/v1/sdk-config": { "delay": "1s" } } },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "set_enabled": true },
+        { "set_enabled": false },
+        { "wait": "5m" },
+        {
+          "expect": {
+            "requests": [],
+            "enabled": false,
+            "referrer_reads": 0,
+            "files": { ".adto_install.json": { "$absent": true }, ".adto_sdk_config.json": { "$absent": true } }
+          }
+        },
+        { "set_enabled": true },
+        { "expect": { "requests": [] } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } }
+      ]
+    },
+    {
+      "id": "consent-no-and-yes-while-settings-load",
+      "topic": "consent",
+      "about": "A no and a yes while the first launch waits for its settings: the yes asks again and waits for that answer. The first answer starts nothing.",
+      "source": ["consent_settings_test.dart: a no and a yes while the first launch waits: the last yes counts"],
+      "start": { "answers": { "/api/v1/sdk-config": [{ "delay": "1s" }, { "delay": "2s" }] } },
+      "steps": [
+        { "launch": {} },
+        { "together": [{ "set_enabled": false }, { "set_enabled": true }] },
+        { "wait": "1500ms" },
+        { "expect": { "requests": [], "referrer_reads": 0, "files": { ".adto_install.json": { "$absent": true } } } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } },
+        { "wait": "5m" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
+      "id": "consent-no-and-yes-while-a-yes-waits",
+      "topic": "consent",
+      "about": "A no and a yes while a first yes waits for its settings: the last yes asks again and waits for that answer. The first answer starts nothing.",
+      "source": ["consent_settings_test.dart: a no and a yes while an earlier yes waits: the last yes counts"],
+      "start": { "answers": { "/api/v1/sdk-config": [{ "delay": "1s" }, { "delay": "2s" }] } },
+      "steps": [
+        { "launch": { "config": { "enabled": false } } },
+        { "set_enabled": true },
+        { "together": [{ "set_enabled": false }, { "set_enabled": true }] },
+        { "wait": "1500ms" },
+        { "expect": { "requests": [], "referrer_reads": 0, "files": { ".adto_install.json": { "$absent": true } } } },
+        { "wait": "1s" },
+        { "expect": { "requests": [{ "send": "POST /api/v1/app-installs", "body": { "attempt": 1 } }] } },
+        { "wait": "5m" },
+        { "expect": { "requests": [] } }
+      ]
+    },
+    {
       "id": "consent-saved-yes-beats-config",
       "topic": "consent",
       "about": "A saved yes wins over enabled false in the config.",
@@ -1376,6 +1539,56 @@
         },
         "referrers": { "stores": { "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true } } },
         "answers": { "/api/v1/app-installs/*/claim": { "offline": true } }
+      },
+      "steps": [
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }],
+            "files": { ".adto_install.json": { "referrer_claimed": false } }
+          }
+        },
+        { "close": {} },
+        { "answers": { "/api/v1/app-installs/*/claim": null } },
+        { "launch": {} },
+        {
+          "expect": {
+            "requests": [{ "send": "POST /api/v1/app-installs/install-1/claim", "body": { "install_referrer": "adto_click=abcdefgh1234" } }],
+            "files": { ".adto_install.json": { "referrer_claimed": true } }
+          }
+        },
+        { "close": {} },
+        { "launch": {} },
+        { "expect": { "requests": [], "referrer_reads": 0 } }
+      ]
+    },
+    {
+      "id": "referrer-claim-without-an-install-id",
+      "topic": "referrers",
+      "about": "An answer to a late claim that names no install is not the server's, such as that of a Wi-Fi sign-in page. The next launch sends the claim again, until the server has it.",
+      "source": ["sdk_harness_test.dart: a late claim answered without an install id is sent again by the next launch"],
+      "platforms": ["android"],
+      "start": {
+        "setup": "installed",
+        "files": {
+          ".adto_install.json": {
+            "v": 2,
+            "status": "tracked",
+            "install_attempt_id": "attempt-1",
+            "attempt": 1,
+            "created_at": { "$time": "-2d" },
+            "tracked_at": { "$time": "-2d" },
+            "install_id": "install-1",
+            "referrer_claimed": false,
+            "referrer_status": "timeout",
+            "referrer_launches": 0,
+            "referrer_sent": false,
+            "asa_claimed": true,
+            "plugin_version": "1.0.0"
+          }
+        },
+        "referrers": { "stores": { "google_play": { "status": "ok", "referrer": "adto_click=abcdefgh1234", "installer": true } } },
+        "answers": { "/api/v1/app-installs/*/claim": { "body": { "ok": true } } }
       },
       "steps": [
         { "launch": {} },

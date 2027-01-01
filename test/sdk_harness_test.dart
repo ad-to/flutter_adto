@@ -222,6 +222,14 @@ class Harness {
       if (request.url.path == '/api/v1/app-installs') {
         return http.Response(organic, 200, headers: json);
       }
+      if (request.url.path.endsWith('/claim')) {
+        final verdict = jsonDecode(organic) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({...verdict, 'claim': 'unchanged'}),
+          200,
+          headers: json,
+        );
+      }
       if (request.url.path.startsWith('/api/v1/resolve/')) {
         return http.Response(
           File('test/fixtures/wire/resolution.json').readAsStringSync(),
@@ -278,8 +286,23 @@ class Harness {
   }
 
   /// Let fire-and-forget work (click logs, opens, pings) reach the client.
-  Future<void> settle() =>
-      Future<void>.delayed(const Duration(milliseconds: 300));
+  ///
+  /// Most of that work waits for a few file writes, which can take longer than
+  /// any fixed pause on a busy machine. So after the pause come more writes of
+  /// the same kind than the SDK makes in a row: they are slow when its are.
+  Future<void> settle() async {
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The root zone: a test may stand in for files in its own.
+    await Zone.root.run(() async {
+      final probes = await Directory.systemTemp.createTemp('adto_settle');
+      final temp = File('${probes.path}/probe.tmp');
+      for (var i = 0; i < 20; i++) {
+        await temp.writeAsString('{}', flush: true);
+        await temp.rename('${probes.path}/probe');
+      }
+      await probes.delete(recursive: true);
+    });
+  }
 
   /// Wait for [done], at most 10 seconds: a slow machine can need longer
   /// than any fixed pause. The test's own expectations say what went wrong.
@@ -2610,6 +2633,37 @@ void main() {
     expect(body['ad_tracking_limited'], isTrue);
   });
 
+  for (final (name, id, sent, limited) in [
+    ('of zeros', '00000000-0000-0000-0000-000000000000', null, true),
+    ('of zeros without dashes', '0' * 32, null, true),
+    (
+      'of zeros in blanks',
+      ' 00000000-0000-0000-0000-000000000000\n',
+      null,
+      true,
+    ),
+    ('that is empty', '', null, true),
+    ('of blanks', '  ', null, true),
+    ('in blanks', ' IDFA-1\n', 'IDFA-1', false),
+    ('that is missing', null, null, false),
+  ]) {
+    test("an app's own provider gives an id $name", () async {
+      await FlutterAdto().initialize(
+        AdtoConfig(
+          apiKey: config.apiKey,
+          baseUrl: config.baseUrl,
+          linkRootDomain: config.linkRootDomain,
+          advertisingIdProvider: () async => AdtoAdvertisingId(id: id),
+        ),
+      );
+      await h.settle();
+      final body = installBody();
+      expect(body['ad_id'], sent);
+      expect(body.containsKey('ad_id'), sent != null);
+      expect(body['ad_tracking_limited'], limited);
+    });
+  }
+
   test(
     'an empty collect set reads no ad id and sends no device ping',
     () async {
@@ -2848,6 +2902,23 @@ void main() {
       expect(h.pasteboardClears, 1);
     });
 
+    test('an answer without an install id clears nothing', () async {
+      h.answer =
+          (r) async =>
+              r.url.path.endsWith('/claim')
+                  ? http.Response('{"claim":"upgraded"}', 200)
+                  : null;
+      await FlutterAdto().initialize(config);
+      final heard = <String?>[];
+      FlutterAdto().onAppInstalled.listen((i) => heard.add(i.claim));
+      await h.settle();
+      await h.paste(link);
+      await h.settle();
+      expect(h.paths.where((p) => p.endsWith('/claim')), hasLength(1));
+      expect(h.pasteboardClears, 0);
+      expect(heard, isNot(contains('upgraded')));
+    });
+
     test(
       'a second read answered first, not credited, leaves the first its clear',
       () async {
@@ -2962,7 +3033,7 @@ void main() {
           return null;
         };
         final initialized = FlutterAdto().initialize(config);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await h.until(() => installs().isNotEmpty);
         expect(installs(), hasLength(1), reason: 'the try is in flight');
         await FlutterAdto().identify(customerId: 'waits-1');
         final flushed = FlutterAdto().flush();
@@ -3359,6 +3430,50 @@ void main() {
         expect((await claimsOver(3)).single['install_referrer'], ad);
       },
     );
+
+    test(
+      'a late claim answered without an install id is sent again by the next '
+      'launch',
+      () async {
+        h.installReferrers = {
+          'google_play': playFailed,
+          'samsung': samsungFailed,
+        };
+        await launch();
+        final server = h.answer!;
+        h.answer =
+            (r) async =>
+                r.url.path.endsWith('/claim')
+                    ? http.Response('{"ok":true}', 200)
+                    : server(r);
+        // One that leaves the question open, and one that settles it.
+        h.installReferrers = {'google_play': play, 'samsung': samsungFailed};
+        expect((await claimsOver(1)).single['install_referrer'], ad);
+        expect((await claimsOver(1)).single['install_referrer'], ad);
+        h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+        expect((await claimsOver(1)).single['install_referrer'], click);
+
+        h.answer = server;
+        expect((await claimsOver(3)).single['install_referrer'], click);
+      },
+    );
+
+    test('a late claim that never gets an answer with an install id is sent on '
+        'five launches', () async {
+      h.installReferrers = {
+        'google_play': playFailed,
+        'samsung': samsungFailed,
+      };
+      await launch();
+      final server = h.answer!;
+      h.answer =
+          (r) async =>
+              r.url.path.endsWith('/claim')
+                  ? http.Response('{"ok":true}', 200)
+                  : server(r);
+      h.installReferrers = {'google_play': play, 'samsung': samsungClick};
+      expect(await claimsOver(7, reads: 6), hasLength(5));
+    });
 
     test(
       'a referrer on a registration the server replayed is claimed once: the '
